@@ -1,0 +1,133 @@
+syntax = "proto3";
+
+package host;
+
+option go_package = "vst-browser-demo/internal/hostpb;hostpb";
+
+message Block {
+  uint32 frames = 1;
+  uint32 channels = 2;
+  repeated float input = 3 [packed = true];
+  repeated AudioEvent events = 4;
+}
+
+message AudioEvent {
+  oneof event {
+    NoteOn note_on = 1;
+    NoteOff note_off = 2;
+    ParamValue param_value = 3;
+  }
+}
+
+message NoteOn {
+  int32 key = 1;
+  double velocity = 2;
+}
+
+message NoteOff {
+  int32 key = 1;
+}
+
+message ParamValue {
+  uint32 id = 1;
+  double value = 2;
+}
+
+message AudioChunk {
+  uint32 frames = 1;
+  uint32 channels = 2;
+  repeated float samples = 3 [packed = true];
+}
+
+message ParameterInfo {
+  uint32 id = 1;
+  string name = 2;
+  string module = 3;
+  uint32 flags = 4;
+  uint32 step_count = 5;
+  double min_value = 6;
+  double max_value = 7;
+  double default_value = 8;
+  double value = 9;
+  string text = 10;
+}
+
+message ParameterList {
+  repeated ParameterInfo parameters = 1;
+}
+
+message CommandBatch {
+  repeated ControlCommand commands = 1;
+}
+
+message ControlCommand {
+  oneof command {
+    EditorCommand editor = 1;
+    PointerCommand pointer = 2;
+    ScrollCommand scroll = 3;
+    KeyCommand key = 4;
+    Quit quit = 5;
+  }
+}
+
+message EditorCommand {
+  bool open = 1;
+}
+
+enum PointerKind {
+  POINTER_MOVE = 0;
+  POINTER_DOWN = 1;
+  POINTER_UP = 2;
+}
+
+message PointerCommand {
+  int32 x = 1;
+  int32 y = 2;
+  int32 button = 3;
+  PointerKind kind = 4;
+}
+
+message ScrollCommand {
+  int32 x = 1;
+  int32 y = 2;
+  int32 delta = 3;
+}
+
+message KeyCommand {
+  uint32 keysym = 1;
+  bool down = 2;
+}
+
+message Quit {
+}
+
+message Event {
+  oneof event {
+    Ready ready = 1;
+    Error error = 2;
+    EditorState editor = 3;
+    VideoFrame video = 4;
+    ParameterList parameters = 5;
+  }
+}
+
+message Ready {
+  uint32 protocol_version = 1;
+}
+
+message Error {
+  string message = 1;
+}
+
+message EditorState {
+  bool open = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+}
+
+message VideoFrame {
+  uint32 width = 1;
+  uint32 height = 2;
+  uint32 sequence = 3;
+  bytes jpeg = 4;
+}

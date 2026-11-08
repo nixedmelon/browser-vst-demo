@@ -1,0 +1,13 @@
+.git
+.bin
+.cache
+.idea
+bin
+out
+web/node_modules
+web/.svelte-kit
+web/build
+cmd/gateway/dist
+host/*.o
+host/**/*.o
+host/plugin-host

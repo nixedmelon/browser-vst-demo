@@ -1,0 +1,240 @@
+[tools]
+go = "latest"
+node = "22"
+pnpm = "latest"
+
+[tasks.host]
+description = "Build the host binary image mounted into plugin containers"
+run = "podman build -f images/host.Dockerfile -t localhost/vst-demo-host:dev ."
+
+[tasks.image]
+description = "Build the host, base, Wine runtime, and plugin images"
+run = """
+set -e
+podman build -f images/host.Dockerfile -t localhost/vst-demo-host:dev .
+podman build -f images/plugin-host.Dockerfile -t localhost/vst-demo-base:dev .
+podman build -f images/wine-runtime.Dockerfile -t localhost/vst-demo-wine:dev .
+podman build -f images/valhalla-runtime.Dockerfile -t localhost/vst-demo-valhalla:dev .
+podman build -f images/monomodule-runtime.Dockerfile -t localhost/vst-demo-monomodule:dev .
+podman build -f images/plugins/surge-xt/Dockerfile -t localhost/vst-demo-surge-xt:dev .
+podman build -f images/plugins/surge-xt-effects/Dockerfile -t localhost/vst-demo-surge-xt-effects:dev .
+podman build -f images/plugins/synth1/Dockerfile -t localhost/vst-demo-synth1:dev .
+podman build -f images/plugins/vital/Dockerfile -t localhost/vst-demo-vital:dev .
+podman build -f images/plugins/monomodule-one/Dockerfile -t localhost/vst-demo-monomodule-one:dev .
+podman build -f images/plugins/monomodule-fx/Dockerfile -t localhost/vst-demo-monomodule-fx:dev .
+podman build -f images/plugins/serum-2/Dockerfile -t localhost/vst-demo-serum-2:dev .
+podman build -f images/plugins/valhalla-futureverb/Dockerfile -t localhost/vst-demo-valhalla-futureverb:dev .
+podman build -f images/plugins/valhalla-vintageverb/Dockerfile -t localhost/vst-demo-valhalla-vintageverb:dev .
+podman build -f images/plugins/valhalla-room/Dockerfile -t localhost/vst-demo-valhalla-room:dev .
+podman build -f images/plugins/valhalla-delay/Dockerfile -t localhost/vst-demo-valhalla-delay:dev .
+podman build -f images/plugins/valhalla-shimmer/Dockerfile -t localhost/vst-demo-valhalla-shimmer:dev .
+podman build -f images/plugins/valhalla-plate/Dockerfile -t localhost/vst-demo-valhalla-plate:dev .
+podman build -f images/plugins/valhalla-ubermod/Dockerfile -t localhost/vst-demo-valhalla-ubermod:dev .
+podman build -f images/plugins/valhalla-freqecho/Dockerfile -t localhost/vst-demo-valhalla-freqecho:dev .
+podman build -f images/plugins/valhalla-spacemod/Dockerfile -t localhost/vst-demo-valhalla-spacemod:dev .
+podman build -f images/plugins/valhalla-supermassive/Dockerfile -t localhost/vst-demo-valhalla-supermassive:dev .
+"""
+
+[tasks.proto]
+description = "Regenerate the Go and C protobuf sources"
+run = """
+set -e
+mkdir -p .bin internal/hostpb host/generated
+GOBIN="$PWD/.bin" go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+PATH="$PWD/.bin:$PATH" protoc -I proto --go_out=. --go_opt=module=vst-browser-demo --c_out=host/generated proto/host.proto
+"""
+
+[tasks.web-install]
+description = "Install web dependencies"
+run = "pnpm --dir web install"
+
+[tasks.web-build]
+description = "Build the Svelte app"
+depends = ["web-install"]
+run = "pnpm --dir web build"
+
+[tasks.build]
+description = "Build the web app and both Go binaries"
+depends = ["web-build"]
+run = "rm -rf cmd/gateway/dist && cp -r web/build cmd/gateway/dist && go build -o bin/gateway ./cmd/gateway && go build -o bin/engine ./cmd/engine && go build -o bin/smoketest ./cmd/smoketest"
+
+[tasks.web-dev]
+description = "Run the Vite dev server on port 5175"
+run = "pnpm --dir web dev"
+
+[tasks.gateway-dev]
+description = "Build and run the gateway against the local engine binary"
+run = "go build -o bin/engine ./cmd/engine && go build -o bin/gateway ./cmd/gateway && ./bin/gateway --engine ./bin/engine"
+
+[tasks.smoke]
+description = "Render a Surge XT note to out/surge.wav inside the plugin image"
+depends = ["host"]
+run = "mkdir -p out && podman run --rm --mount type=image,source=localhost/vst-demo-host:dev,destination=/opt/host -v \"$PWD/out:/out\" localhost/vst-demo-surge-xt:dev --render-wav /out/surge.wav --format clap --plugin \"/usr/lib/clap/Surge XT.clap\" --plugin-id org.surge-synth-team.surge-xt --seconds 3 --note 60"
+
+[tasks.smoke-vst2]
+description = "Render a Synth1 note through Wine and yabridge"
+depends = ["host"]
+run = """
+set -e
+mkdir -p out out/vst2-run
+podman run --rm --network=none --read-only \
+  --mount type=image,source=localhost/vst-demo-host:dev,destination=/opt/host \
+  --tmpfs /tmp:rw,size=256m \
+  --tmpfs /home/vst:rw,size=64m \
+  --tmpfs /run:rw,size=16m \
+  --tmpfs /var/lib/xkb:rw,size=16m \
+  -e HOME=/home/vst -e DISPLAY=:99 \
+  -v "$PWD/out:/out" \
+  -v "$PWD/out/vst2-run:/run/vst:rw" \
+  --cap-drop=ALL --security-opt=no-new-privileges \
+  --pids-limit=512 --memory=2g --cpus=2 \
+  localhost/vst-demo-synth1:dev \
+  --render-wav /out/synth1.wav --format vst2 \
+  --plugin "/run/vst/wine/prefix/drive_c/VSTPlugins/Synth1/Synth1 VST64.so" \
+  --seconds 3 --note 60
+"""
+
+[tasks.smoke-vst3]
+description = "Render a Vital note through the native VST3 plugin"
+depends = ["host"]
+run = """
+set -e
+mkdir -p out
+podman run --rm --network=none --read-only \
+  --mount type=image,source=localhost/vst-demo-host:dev,destination=/opt/host \
+  --tmpfs /tmp:rw,size=256m \
+  --tmpfs /home/vst:rw,size=64m \
+  -e HOME=/home/vst -e DISPLAY=:99 \
+  -v "$PWD/out:/out" \
+  --cap-drop=ALL --security-opt=no-new-privileges \
+  --pids-limit=256 --memory=2g --cpus=2 \
+  localhost/vst-demo-vital:dev \
+  --render-wav /out/vital.wav --format vst3 \
+  --plugin "/opt/vital/Vital.vst3/Contents/x86_64-linux/Vital.so" \
+  --seconds 3 --note 60
+"""
+
+[tasks.verify]
+description = "Build and run the end-to-end chain smoke test"
+depends = ["build", "host"]
+run = """
+./bin/gateway --engine ./bin/engine > /tmp/vst-demo-gateway.log 2>&1 &
+gateway_pid=$!
+sleep 1
+if ! kill -0 "$gateway_pid" 2>/dev/null; then
+    echo "gateway failed to start; see /tmp/vst-demo-gateway.log" >&2
+    exit 1
+fi
+./bin/smoketest -chain -timeout 60s
+result=$?
+kill "$gateway_pid" 2>/dev/null || true
+exit "$result"
+"""
+
+[tasks.verify-vst2]
+description = "Build and run Synth1 through the engine"
+depends = ["build", "host"]
+run = """
+mkdir -p out
+./bin/gateway --engine ./bin/engine > /tmp/vst-demo-gateway-vst2.log 2>&1 &
+gateway_pid=$!
+sleep 1
+if ! kill -0 "$gateway_pid" 2>/dev/null; then
+    echo "gateway failed to start; see /tmp/vst-demo-gateway-vst2.log" >&2
+    exit 1
+fi
+./bin/smoketest -instrument synth1 -hold 2s -jpeg-out out/synth1-editor.jpg -timeout 150s
+result=$?
+kill "$gateway_pid" 2>/dev/null || true
+exit "$result"
+"""
+
+[tasks.verify-vital]
+description = "Build and run the native Vital plugin through the engine"
+depends = ["build", "host"]
+run = """
+mkdir -p out
+./bin/gateway --engine ./bin/engine > /tmp/vst-demo-gateway-vital.log 2>&1 &
+gateway_pid=$!
+sleep 1
+if ! kill -0 "$gateway_pid" 2>/dev/null; then
+    echo "gateway failed to start; see /tmp/vst-demo-gateway-vital.log" >&2
+    exit 1
+fi
+./bin/smoketest -instrument vital -hold 5s -jpeg-out out/vital-editor.jpg -timeout 150s -post-ready-timeout 90s
+result=$?
+kill "$gateway_pid" 2>/dev/null || true
+exit "$result"
+"""
+
+[tasks.verify-monomodule]
+description = "Build and run Monomodule One through the engine"
+depends = ["build", "host"]
+run = """
+mkdir -p out
+./bin/gateway --engine ./bin/engine > /tmp/vst-demo-gateway-monomodule.log 2>&1 &
+gateway_pid=$!
+sleep 1
+if ! kill -0 "$gateway_pid" 2>/dev/null; then
+    echo "gateway failed to start; see /tmp/vst-demo-gateway-monomodule.log" >&2
+    exit 1
+fi
+./bin/smoketest -instrument monomodule-one -jpeg-out out/monomodule-one.jpg -timeout 90s -post-ready-timeout 60s
+result=$?
+kill "$gateway_pid" 2>/dev/null || true
+exit "$result"
+"""
+
+[tasks.verify-early-editor]
+description = "Open an editor while its node is starting"
+depends = ["build", "host"]
+run = """
+mkdir -p out
+./bin/gateway --engine ./bin/engine > /tmp/vst-demo-gateway-early-editor.log 2>&1 &
+gateway_pid=$!
+sleep 1
+if ! kill -0 "$gateway_pid" 2>/dev/null; then
+    echo "gateway failed to start; see /tmp/vst-demo-gateway-early-editor.log" >&2
+    exit 1
+fi
+./bin/smoketest -instrument surge-xt -early-editor -hold 2s -jpeg-out out/early-editor.jpg -timeout 90s
+result=$?
+kill "$gateway_pid" 2>/dev/null || true
+exit "$result"
+"""
+
+[tasks.verify-serum2]
+description = "Build and run the Serum 2 demo through the engine"
+depends = ["build", "host"]
+run = """
+mkdir -p out
+./bin/gateway --engine ./bin/engine > /tmp/vst-demo-gateway-serum2.log 2>&1 &
+gateway_pid=$!
+sleep 1
+if ! kill -0 "$gateway_pid" 2>/dev/null; then
+    echo "gateway failed to start; see /tmp/vst-demo-gateway-serum2.log" >&2
+    exit 1
+fi
+./bin/smoketest -instrument serum-2 -hold 5s -jpeg-out out/serum2-editor.jpg -timeout 300s -post-ready-timeout 180s
+result=$?
+kill "$gateway_pid" 2>/dev/null || true
+exit "$result"
+"""
+
+[tasks.verify-valhalla]
+description = "Build and run a Surge XT to Valhalla Supermassive chain"
+depends = ["build", "host"]
+run = """
+mkdir -p out
+./bin/gateway --engine ./bin/engine > /tmp/vst-demo-gateway-valhalla.log 2>&1 &
+gateway_pid=$!
+sleep 1
+if ! kill -0 "$gateway_pid" 2>/dev/null; then
+    echo "gateway failed to start; see /tmp/vst-demo-gateway-valhalla.log" >&2
+    exit 1
+fi
+./bin/smoketest -instrument surge-xt -chain -effect valhalla-supermassive -early-editor -effect-editor -hold 2s -jpeg-out out/surge-editor.jpg -effect-jpeg-out out/valhalla-supermassive-editor.jpg -timeout 300s -post-ready-timeout 150s
+result=$?
+kill "$gateway_pid" 2>/dev/null || true
+exit "$result"
+"""
