@@ -3,6 +3,7 @@
 #include <clap/clap.h>
 #include <clap/ext/params.h>
 #include <clap/ext/posix-fd-support.h>
+#include <clap/ext/state.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -39,6 +40,7 @@ typedef struct clap_instance {
     const clap_plugin_gui_t *gui_ext;
     const clap_plugin_audio_ports_t *audio_ports;
     const clap_plugin_params_t *params;
+    const clap_plugin_state_t *state_ext;
     const clap_plugin_posix_fd_support_t *fd_ext;
     void *library;
     const clap_plugin_entry_t *entry;
@@ -438,6 +440,7 @@ static plugin_instance_t *clap_load(const char *plugin_path, const char *plugin_
     instance->audio_ports =
         (const clap_plugin_audio_ports_t *)instance->plugin->get_extension(instance->plugin, CLAP_EXT_AUDIO_PORTS);
     instance->params = (const clap_plugin_params_t *)instance->plugin->get_extension(instance->plugin, CLAP_EXT_PARAMS);
+    instance->state_ext = (const clap_plugin_state_t *)instance->plugin->get_extension(instance->plugin, CLAP_EXT_STATE);
     instance->timer_ext =
         (const clap_plugin_timer_support_t *)instance->plugin->get_extension(instance->plugin, CLAP_EXT_TIMER_SUPPORT);
     instance->fd_ext = (const clap_plugin_posix_fd_support_t *)instance->plugin->get_extension(
@@ -802,6 +805,98 @@ static void clap_main_thread_tick(plugin_instance_t *base) {
     }
 }
 
+typedef struct clap_state_output {
+    clap_ostream_t stream;
+    uint8_t *data;
+    size_t size;
+    size_t capacity;
+} clap_state_output_t;
+
+typedef struct clap_state_input {
+    clap_istream_t stream;
+    const uint8_t *data;
+    size_t size;
+    size_t position;
+} clap_state_input_t;
+
+static int64_t clap_state_write(const clap_ostream_t *stream, const void *buffer, uint64_t size) {
+    clap_state_output_t *output = (clap_state_output_t *)stream->ctx;
+    if (size > SIZE_MAX - output->size) return -1;
+    size_t needed = output->size + (size_t)size;
+    if (needed > output->capacity) {
+        size_t capacity = output->capacity ? output->capacity : 65536;
+        while (capacity < needed) {
+            if (capacity > SIZE_MAX / 2) {
+                capacity = needed;
+                break;
+            }
+            capacity *= 2;
+        }
+        uint8_t *data = realloc(output->data, capacity);
+        if (!data) return -1;
+        output->data = data;
+        output->capacity = capacity;
+    }
+    memcpy(output->data + output->size, buffer, (size_t)size);
+    output->size = needed;
+    return (int64_t)size;
+}
+
+static int64_t clap_state_read(const clap_istream_t *stream, void *buffer, uint64_t size) {
+    clap_state_input_t *input = (clap_state_input_t *)stream->ctx;
+    if (input->position >= input->size) return 0;
+    size_t available = input->size - input->position;
+    if (size > available) size = available;
+    memcpy(buffer, input->data + input->position, (size_t)size);
+    input->position += (size_t)size;
+    return (int64_t)size;
+}
+
+static bool clap_save_state(plugin_instance_t *base, uint8_t **data, size_t *size, char *error,
+                            size_t error_size) {
+    clap_instance_t *instance = (clap_instance_t *)base;
+    if (!instance || !instance->state_ext || !instance->state_ext->save) {
+        set_error(error, error_size, "plugin does not support state saving");
+        return false;
+    }
+    clap_state_output_t output;
+    memset(&output, 0, sizeof(output));
+    output.stream.ctx = &output;
+    output.stream.write = clap_state_write;
+    if (!instance->state_ext->save(instance->plugin, &output.stream)) {
+        free(output.data);
+        set_error(error, error_size, "plugin rejected state save");
+        return false;
+    }
+    if (!output.data) {
+        output.data = malloc(1);
+        output.size = 0;
+    }
+    *data = output.data;
+    *size = output.size;
+    return true;
+}
+
+static bool clap_load_state(plugin_instance_t *base, const uint8_t *data, size_t size, char *error,
+                            size_t error_size) {
+    clap_instance_t *instance = (clap_instance_t *)base;
+    if (!instance || !instance->state_ext || !instance->state_ext->load) {
+        set_error(error, error_size, "plugin does not support state loading");
+        return false;
+    }
+    clap_state_input_t input;
+    input.stream.ctx = &input;
+    input.stream.read = clap_state_read;
+    input.data = data;
+    input.size = size;
+    input.position = 0;
+    if (!instance->state_ext->load(instance->plugin, &input.stream)) {
+        set_error(error, error_size, "plugin rejected state load");
+        return false;
+    }
+    return true;
+}
+
 static void clap_destroy(plugin_instance_t *base) {
     clap_instance_t *instance = (clap_instance_t *)base;
     if (!instance) return;
@@ -855,6 +950,8 @@ static const plugin_format_t clap_plugin_format = {
     .main_thread_tick = clap_main_thread_tick,
     .param_count = clap_param_count,
     .param_info = clap_param_info,
+    .save_state = clap_save_state,
+    .load_state = clap_load_state,
 };
 
 const plugin_format_t *clap_format(void) {

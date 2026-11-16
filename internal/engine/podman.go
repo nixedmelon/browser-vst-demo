@@ -4,21 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
 )
 
-func hostImage() string {
-	image := os.Getenv("VST_DEMO_HOST_IMAGE")
-	if image == "" {
-		image = "localhost/vst-demo-host:dev"
+func startNodeContainer(name, session, nodeDir string, plugin Plugin, hostImage string) error {
+	if plugin.Artifact != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		if err := EnsurePluginImage(ctx, plugin); err != nil {
+			return err
+		}
 	}
-	return image
-}
-
-func startNodeContainer(name, session, nodeDir string, plugin Plugin) error {
 	memory := plugin.Memory
 	if memory == "" {
 		memory = "1g"
@@ -43,7 +41,7 @@ func startNodeContainer(name, session, nodeDir string, plugin Plugin) error {
 		"--tmpfs", "/home/vst:rw,size=64m",
 		"--tmpfs", "/run:rw,size=16m",
 		"--tmpfs", "/var/lib/xkb:rw,size=16m",
-		"--mount", "type=image,source=" + hostImage() + ",destination=/opt/host",
+		"--mount", "type=image,source=" + hostImage + ",destination=/opt/host",
 		"-e", "HOME=/home/vst",
 		"-e", "DISPLAY=:99",
 		"-v", nodeDir + ":/run/vst:rw",

@@ -1,21 +1,18 @@
 package main
 
 import (
-	"flag"
 	"log"
-
+	"os"
+	"vst-browser-demo/internal/config"
 	"vst-browser-demo/internal/engine"
 )
 
 func main() {
-	id := flag.String("id", "", "session id")
-	sock := flag.String("sock", "", "engine unix socket")
-	flag.Parse()
-
-	if *id == "" || *sock == "" {
-		log.Fatal("--id and --sock are required")
+	cfg, err := config.LoadEngine(os.Args[1:], os.Getenv)
+	if err != nil {
+		log.Fatal(err)
 	}
-	if err := engine.Run(*id, *sock); err != nil {
+	if err := engine.Run(cfg); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -57,6 +57,8 @@ typedef struct plugin_format {
     void (*request_redraw)(plugin_instance_t *instance);
     uint32_t (*param_count)(plugin_instance_t *instance);
     bool (*param_info)(plugin_instance_t *instance, uint32_t index, plugin_param_info_t *info);
+    bool (*save_state)(plugin_instance_t *instance, uint8_t **data, size_t *size, char *error, size_t error_size);
+    bool (*load_state)(plugin_instance_t *instance, const uint8_t *data, size_t size, char *error, size_t error_size);
 } plugin_format_t;
 
 const plugin_format_t *format_for(const char *name);

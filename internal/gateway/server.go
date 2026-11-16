@@ -1,146 +1,439 @@
 package gateway
 
 import (
-	"embed"
-	"encoding/json"
-	"io/fs"
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
-
-	"github.com/gorilla/websocket"
+	"sync"
+	"time"
+	"vst-browser-demo/internal/gateway/session"
+	"vst-browser-demo/internal/gateway/snapshots"
+	"vst-browser-demo/internal/gateway/worker"
 
 	"vst-browser-demo/internal/proto"
+
+	"github.com/gorilla/websocket"
+	"github.com/labstack/echo/v5"
 )
 
-type Server struct {
-	manager  *Manager
-	dist     fs.FS
-	upgrader websocket.Upgrader
+const (
+	socketWriteTimeout   = 15 * time.Second
+	sessionWarningWindow = 5 * time.Minute
+	sessionWarningOp     = "session_warning"
+	sessionCookieName    = "vst_session"
+	sessionCookieMaxAge  = 60 * 60
+)
+
+type sessionWarningMessage struct {
+	Op               string `json:"op"`
+	RemainingSeconds int    `json:"remaining_seconds"`
 }
 
-func NewServer(manager *Manager, dist embed.FS) http.Handler {
-	sub, err := fs.Sub(dist, "dist")
-	if err != nil {
-		panic(err)
-	}
-	server := &Server{
-		manager: manager,
-		dist:    sub,
+type ServerOptions struct {
+	AllowedOrigins []string
+}
+
+type ServerContext struct {
+	sessionManager  *session.SessionManager
+	snapshotService *snapshots.Service
+	workerPool      *worker.Pool
+	upgrader        websocket.Upgrader
+}
+
+func CreateServer(sessionManager *session.SessionManager, snapshotService *snapshots.Service, workerPool *worker.Pool, serverOptions ServerOptions) *echo.Echo {
+	e := echo.New()
+
+	router := &ServerContext{
+		sessionManager:  sessionManager,
+		snapshotService: snapshotService,
+		workerPool:      workerPool,
 		upgrader: websocket.Upgrader{
-			CheckOrigin: func(*http.Request) bool { return true },
+			CheckOrigin: func(r *http.Request) bool {
+				return originAllowed(r, serverOptions.AllowedOrigins)
+			},
 		},
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/sessions", server.createSession)
-	mux.HandleFunc("DELETE /api/sessions/{id}", server.deleteSession)
-	mux.HandleFunc("GET /api/sessions/{id}/ws", server.sessionSocket)
-	mux.Handle("/", server.staticHandler())
-	return mux
+	e.POST("/api/sessions", router.initSession)
+	e.POST("/api/sessions/:id/snapshot", router.doSnapshot)
+	e.GET("/api/sessions/:id/snapshots", router.listSnapshots)
+	e.POST("/api/sessions/:id/snapshots/:snapshot/apply", router.applySnapshot)
+	e.DELETE("/api/sessions/:id/snapshots/:snapshot", router.deleteSnapshot)
+	e.POST("/api/sessions/current/snapshot", router.doSnapshot)
+	e.GET("/api/sessions/current/snapshots", router.listSnapshots)
+	e.POST("/api/sessions/current/snapshots/:snapshot/apply", router.applySnapshot)
+	e.DELETE("/api/sessions/current/snapshots/:snapshot", router.deleteSnapshot)
+	e.GET("/api/sessions/ws", router.startSession)
+	e.GET("/api/sessions/:id/ws", router.startSession)
+
+	if workerPool != nil {
+		e.GET("/api/workers/tunnel", router.workerTunnel)
+	}
+
+	return e
 }
 
-func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
-	session, err := s.manager.Create()
+func (serverContext *ServerContext) initSession(c *echo.Context) error {
+	// TODO Re-acquire based on an ID tied to IP
+	session, err := serverContext.sessionManager.CreateReservation(c.Request().Context())
+
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return c.JSON(http.StatusServiceUnavailable, map[string]string{
+				"error": "No worker available",
+			})
+		}
+		return c.NoContent(http.StatusInternalServerError)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{
-		"id": session.ID,
-		"ws": "/api/sessions/" + session.ID + "/ws",
+
+	setSessionCookie(c, session.ID)
+	return c.JSON(http.StatusOK, map[string]string{
+		"id":        session.ID,
+		"token":     session.Token,
+		"client_id": session.ClientID(),
+		"ws":        "/api/sessions/" + session.ID + "/ws",
 	})
 }
 
-func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
-	s.manager.Delete(r.PathValue("id"))
-	w.WriteHeader(http.StatusNoContent)
+func newSessionCookie(c *echo.Context, id string) *http.Cookie {
+	return &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    id,
+		Path:     "/",
+		MaxAge:   sessionCookieMaxAge,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   secureRequest(c),
+	}
 }
 
-func (s *Server) sessionSocket(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	session, exists := s.manager.Get(id)
-	if !exists {
-		http.NotFound(w, r)
-		return
-	}
-	connection, ok := session.take()
-	if !ok {
-		http.Error(w, "session already in use", http.StatusConflict)
-		return
-	}
+func setSessionCookie(c *echo.Context, id string) {
+	c.SetCookie(newSessionCookie(c, id))
+}
 
-	socket, err := s.upgrader.Upgrade(w, r, nil)
+func clearSessionCookie(c *echo.Context) {
+	c.SetCookie(&http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		Expires:  time.Now().Add(-time.Hour),
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   secureRequest(c),
+	})
+}
+
+func secureRequest(c *echo.Context) bool {
+	return c.Request().TLS != nil || strings.EqualFold(c.Request().Header.Get("X-Forwarded-Proto"), "https")
+}
+
+func (serverContext *ServerContext) workerTunnel(c *echo.Context) error {
+	if serverContext.workerPool.Token() != "" {
+		token := requestToken(c.Request())
+		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(serverContext.workerPool.Token())) != 1 {
+			return c.NoContent(http.StatusForbidden)
+		}
+	}
+	ws, err := serverContext.upgrader.Upgrade(c.Response(), c.Request(), nil)
 	if err != nil {
-		connection.Close()
-		return
+		// The upgrader has already written its HTTP error.
+		return nil
 	}
-	s.pump(socket, connection, id)
+
+	_ = worker.NewConnection(serverContext.workerPool, ws)
+
+	return nil
 }
 
-func (s *Server) pump(socket *websocket.Conn, connection net.Conn, id string) {
-	errors := make(chan error, 2)
-	go func() { errors <- pumpBrowser(socket, connection) }()
-	go func() { errors <- pumpEngine(socket, connection) }()
-	<-errors
+func (serverContext *ServerContext) startSession(c *echo.Context) error {
+	id := c.Param("id")
+	fromCookie := id == ""
+	if fromCookie {
+		cookie, err := c.Cookie(sessionCookieName)
+		if err != nil || cookie.Value == "" {
+			return c.NoContent(http.StatusNotFound)
+		}
+		id = cookie.Value
+	}
 
-	socket.Close()
-	connection.Close()
-	s.manager.Delete(id)
+	sess, err := serverContext.sessionManager.Validate(id, requestToken(c.Request()))
+	if err != nil {
+		if errors.Is(err, session.ErrSessionMissing) {
+			if fromCookie {
+				clearSessionCookie(c)
+			}
+			return c.NoContent(http.StatusNotFound)
+		}
+		return c.NoContent(http.StatusForbidden)
+	}
+	cookie := newSessionCookie(c, sess.ID)
+	c.SetCookie(cookie)
+
+	connection, stream, err := serverContext.sessionManager.ConsumeReservation(c.Request().Context(), sess)
+	if err != nil {
+		switch {
+		case errors.Is(err, session.ErrSessionMissing):
+			return c.NoContent(http.StatusNotFound)
+		case errors.Is(err, session.ErrSessionInUse), errors.Is(err, session.ErrSessionStopping):
+			return c.NoContent(http.StatusConflict)
+		default:
+			return c.NoContent(http.StatusServiceUnavailable)
+		}
+	}
+	headers := http.Header{}
+	headers.Add("Set-Cookie", cookie.String())
+	socket, err := serverContext.upgrader.Upgrade(c.Response(), c.Request(), headers)
+	if err != nil {
+		_ = stream.Close()
+		_ = serverContext.sessionManager.Detach(sess)
+		// The upgrader has already written its HTTP error.
+		return nil
+	}
+	serverContext.pump(socket, connection, stream, sess)
+	return nil
 }
 
-func pumpBrowser(socket *websocket.Conn, connection net.Conn) error {
+func (serverContext *ServerContext) resolveSession(c *echo.Context) (*session.Session, error) {
+	id := c.Param("id")
+	fromCookie := id == ""
+	if fromCookie {
+		cookie, err := c.Cookie(sessionCookieName)
+		if err != nil || cookie.Value == "" {
+			return nil, session.ErrSessionMissing
+		}
+		id = cookie.Value
+	}
+
+	sess, err := serverContext.sessionManager.Validate(id, requestToken(c.Request()))
+	if err != nil && fromCookie && errors.Is(err, session.ErrSessionMissing) {
+		clearSessionCookie(c)
+	}
+	return sess, err
+}
+
+func (serverContext *ServerContext) doSnapshot(c *echo.Context) error {
+	sess, err := serverContext.resolveSession(c)
+	if err != nil {
+		if errors.Is(err, session.ErrSessionMissing) {
+			return c.NoContent(http.StatusNotFound)
+		}
+		return c.NoContent(http.StatusForbidden)
+	}
+
+	info, err := serverContext.sessionManager.DoSnapshot(c.Request().Context(), sess)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return c.NoContent(http.StatusGatewayTimeout)
+		}
+		return c.NoContent(http.StatusInternalServerError)
+	}
+	return c.JSON(http.StatusCreated, info)
+}
+
+func (serverContext *ServerContext) listSnapshots(c *echo.Context) error {
+	sess, err := serverContext.resolveSession(c)
+	if err != nil {
+		if errors.Is(err, session.ErrSessionMissing) {
+			return c.NoContent(http.StatusNotFound)
+		}
+		return c.NoContent(http.StatusForbidden)
+	}
+	if serverContext.snapshotService == nil {
+		return c.NoContent(http.StatusInternalServerError)
+	}
+	return c.JSON(http.StatusOK, map[string]any{
+		"snapshots": serverContext.snapshotService.List(sess.ClientID()),
+	})
+}
+
+func (serverContext *ServerContext) applySnapshot(c *echo.Context) error {
+	sess, err := serverContext.resolveSession(c)
+	if err != nil {
+		if errors.Is(err, session.ErrSessionMissing) {
+			return c.NoContent(http.StatusNotFound)
+		}
+		return c.NoContent(http.StatusForbidden)
+	}
+
+	snapshotID := c.Param("snapshot")
+	if err := serverContext.sessionManager.ApplySnapshot(c.Request().Context(), sess, snapshotID); err != nil {
+		switch {
+		case errors.Is(err, snapshots.ErrNotFound):
+			return c.NoContent(http.StatusNotFound)
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+			return c.NoContent(http.StatusGatewayTimeout)
+		default:
+			return c.JSON(http.StatusConflict, map[string]string{
+				"error": err.Error(),
+			})
+		}
+	}
+	return c.JSON(http.StatusOK, map[string]string{
+		"id": snapshotID,
+	})
+}
+
+func (serverContext *ServerContext) deleteSnapshot(c *echo.Context) error {
+	sess, err := serverContext.resolveSession(c)
+	if err != nil {
+		if errors.Is(err, session.ErrSessionMissing) {
+			return c.NoContent(http.StatusNotFound)
+		}
+		return c.NoContent(http.StatusForbidden)
+	}
+	if serverContext.snapshotService == nil {
+		return c.NoContent(http.StatusInternalServerError)
+	}
+	if !serverContext.snapshotService.Delete(sess.ClientID(), c.Param("snapshot")) {
+		return c.NoContent(http.StatusNotFound)
+	}
+	return c.NoContent(http.StatusNoContent)
+}
+
+func (serverContext *ServerContext) scheduleSessionWarning(socket *websocket.Conn, sess *session.Session, writeMu *sync.Mutex) *time.Timer {
+	expiresAt, _, ok := serverContext.sessionManager.Limit(sess)
+	if !ok {
+		return nil
+	}
+	return time.AfterFunc(time.Until(expiresAt.Add(-sessionWarningWindow)), func() {
+		remaining := max(int(time.Until(expiresAt).Seconds()), 0)
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = socket.SetWriteDeadline(time.Now().Add(socketWriteTimeout))
+		_ = socket.WriteJSON(sessionWarningMessage{
+			Op:               sessionWarningOp,
+			RemainingSeconds: remaining,
+		})
+	})
+}
+
+func (serverContext *ServerContext) pump(socket *websocket.Conn, connection *worker.Connection, stream net.Conn, sess *session.Session) {
+	browserDone := make(chan struct{}, 1)
+	workerDone := make(chan struct{}, 1)
+	writeMu := &sync.Mutex{}
+
+	if warningTimer := serverContext.scheduleSessionWarning(socket, sess, writeMu); warningTimer != nil {
+		defer warningTimer.Stop()
+	}
+
+	go serverContext.pumpBrowser(socket, connection, sess, browserDone, workerDone)
+	go serverContext.pumpEngine(socket, stream, browserDone, workerDone, writeMu)
+
+	select {
+	case <-browserDone:
+		_ = socket.Close()
+		_ = serverContext.sessionManager.Detach(sess)
+	case <-workerDone:
+		writeMu.Lock()
+		_ = socket.SetWriteDeadline(time.Now().Add(socketWriteTimeout))
+		_ = socket.WriteJSON(map[string]string{
+			"op":      "error",
+			"message": "worker connection lost",
+		})
+		writeMu.Unlock()
+		_ = socket.Close()
+		serverContext.sessionManager.Delete(sess)
+	}
+}
+
+func (serverContext *ServerContext) pumpBrowser(
+	socket *websocket.Conn,
+	connection *worker.Connection,
+	sess *session.Session,
+	browserDone chan<- struct{},
+	workerDone chan<- struct{},
+) {
 	for {
 		_, payload, err := socket.ReadMessage()
 		if err != nil {
-			return err
+			browserDone <- struct{}{}
+			return
 		}
-		if err := proto.Write(connection, proto.JSON, payload); err != nil {
-			return err
+		serverContext.sessionManager.Touch(sess)
+		var frame bytes.Buffer
+		if err := proto.Write(&frame, proto.JSON, payload); err != nil {
+			workerDone <- struct{}{}
+			return
+		}
+		if err := connection.SendBinary(frame.Bytes()); err != nil {
+			workerDone <- struct{}{}
+			return
 		}
 	}
 }
 
-func pumpEngine(socket *websocket.Conn, connection net.Conn) error {
+func (serverContext *ServerContext) pumpEngine(
+	socket *websocket.Conn,
+	stream net.Conn,
+	browserDone chan<- struct{},
+	workerDone chan<- struct{},
+	writeMu *sync.Mutex,
+) {
 	for {
-		frame, err := proto.Read(connection)
+		frame, err := proto.Read(stream)
 		if err != nil {
-			return err
+			workerDone <- struct{}{}
+			return
 		}
+
+		writeMu.Lock()
+		_ = socket.SetWriteDeadline(time.Now().Add(socketWriteTimeout))
 		switch frame.Type {
 		case proto.JSON:
-			if err := socket.WriteMessage(websocket.TextMessage, frame.Payload); err != nil {
-				return err
-			}
+			err = socket.WriteMessage(websocket.TextMessage, frame.Payload)
 		case proto.PCM:
 			payload := make([]byte, 1+len(frame.Payload))
 			payload[0] = 1
 			copy(payload[1:], frame.Payload)
-			if err := socket.WriteMessage(websocket.BinaryMessage, payload); err != nil {
-				return err
-			}
+			err = socket.WriteMessage(websocket.BinaryMessage, payload)
 		case proto.JPEG:
 			payload := make([]byte, 1+len(frame.Payload))
 			payload[0] = 2
 			copy(payload[1:], frame.Payload)
-			if err := socket.WriteMessage(websocket.BinaryMessage, payload); err != nil {
-				return err
-			}
+			err = socket.WriteMessage(websocket.BinaryMessage, payload)
+		}
+		writeMu.Unlock()
+		if err != nil {
+			browserDone <- struct{}{}
+			return
 		}
 	}
 }
 
-func (s *Server) staticHandler() http.Handler {
-	files := http.FileServer(http.FS(s.dist))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := strings.TrimPrefix(r.URL.Path, "/")
-		if path == "" {
-			path = "index.html"
+func requestToken(r *http.Request) string {
+	if token := r.URL.Query().Get("token"); token != "" {
+		return token
+	}
+	authorization := r.Header.Get("Authorization")
+	if after, ok := strings.CutPrefix(authorization, "Bearer "); ok {
+		return strings.TrimSpace(after)
+	}
+	return ""
+}
+
+func originAllowed(r *http.Request, allowed []string) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" || len(allowed) == 0 {
+		return true
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	for _, candidate := range allowed {
+		candidate = strings.TrimSpace(strings.TrimSuffix(candidate, "/"))
+		if candidate == "*" {
+			return true
 		}
-		if _, err := fs.Stat(s.dist, path); err != nil {
-			r.URL.Path = "/"
+		if candidate == origin || candidate == parsed.Host {
+			return true
 		}
-		files.ServeHTTP(w, r)
-	})
+	}
+	return false
 }

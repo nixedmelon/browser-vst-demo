@@ -68,8 +68,9 @@ func main() {
 	defer response.Body.Close()
 
 	var session struct {
-		ID string `json:"id"`
-		WS string `json:"ws"`
+		ID    string `json:"id"`
+		Token string `json:"token"`
+		WS    string `json:"ws"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&session); err != nil {
 		log.Fatal(err)
@@ -77,6 +78,9 @@ func main() {
 	fmt.Println("session:", session.ID)
 
 	socketURL := "ws" + strings.TrimPrefix(*addr, "http") + session.WS
+	if session.Token != "" {
+		socketURL += "?token=" + session.Token
+	}
 	socket, _, err := websocket.DefaultDialer.Dial(socketURL, nil)
 	if err != nil {
 		log.Fatal(err)
@@ -300,7 +304,11 @@ func main() {
 	_ = socket.WriteJSON(map[string]any{"op": "quit"})
 	time.Sleep(200 * time.Millisecond)
 
-	request, err := http.NewRequest(http.MethodDelete, *addr+"/api/sessions/"+session.ID, nil)
+	deleteURL := *addr + "/api/sessions/" + session.ID
+	if session.Token != "" {
+		deleteURL += "?token=" + session.Token
+	}
+	request, err := http.NewRequest(http.MethodDelete, deleteURL, nil)
 	if err == nil {
 		if deleteResponse, deleteErr := http.DefaultClient.Do(request); deleteErr == nil {
 			deleteResponse.Body.Close()

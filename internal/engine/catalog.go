@@ -11,35 +11,53 @@ import (
 )
 
 const (
-	pluginLabelKey     = "vst-demo.plugin.key"
-	pluginLabelName    = "vst-demo.plugin.name"
-	pluginLabelKind    = "vst-demo.plugin.kind"
-	pluginLabelFormat  = "vst-demo.plugin.format"
-	pluginLabelPath    = "vst-demo.plugin.path"
-	pluginLabelID      = "vst-demo.plugin.id"
-	pluginLabelRuntime = "vst-demo.runtime"
-	pluginLabelMemory  = "vst-demo.plugin.memory"
-	pluginLabelCPUs    = "vst-demo.plugin.cpus"
-	pluginLabelPids    = "vst-demo.plugin.pids"
-	pluginLabelStartup = "vst-demo.plugin.startup-timeout"
+	pluginLabelKey       = "vst-demo.plugin.key"
+	pluginLabelName      = "vst-demo.plugin.name"
+	pluginLabelKind      = "vst-demo.plugin.kind"
+	pluginLabelFormat    = "vst-demo.plugin.format"
+	pluginLabelPath      = "vst-demo.plugin.path"
+	pluginLabelID        = "vst-demo.plugin.id"
+	pluginLabelDeveloper = "vst-demo.plugin.developer"
+	pluginLabelURL       = "vst-demo.plugin.url"
+	pluginLabelDemo      = "vst-demo.plugin.demo"
+	pluginLabelResource  = "vst-demo.plugin.resource"
+	pluginLabelRuntime   = "vst-demo.runtime"
+	pluginLabelMemory    = "vst-demo.plugin.memory"
+	pluginLabelCPUs      = "vst-demo.plugin.cpus"
+	pluginLabelPids      = "vst-demo.plugin.pids"
+	pluginLabelStartup   = "vst-demo.plugin.startup-timeout"
 )
 
 type Plugin struct {
-	Key     string        `json:"key"`
-	Name    string        `json:"name"`
-	Kind    string        `json:"kind"`
-	Image   string        `json:"-"`
-	Format  string        `json:"-"`
-	Path    string        `json:"-"`
-	ID      string        `json:"-"`
-	Runtime string        `json:"-"`
-	Memory  string        `json:"-"`
-	CPUs    string        `json:"-"`
-	Pids    string        `json:"-"`
-	Startup time.Duration `json:"-"`
+	Key       string        `json:"key"`
+	Name      string        `json:"name"`
+	Kind      string        `json:"kind"`
+	Developer string        `json:"developer,omitempty"`
+	URL       string        `json:"url,omitempty"`
+	Demo      bool          `json:"demo"`
+	Resource  string        `json:"resource,omitempty"`
+	Image     string        `json:"-"`
+	Format    string        `json:"-"`
+	Path      string        `json:"-"`
+	ID        string        `json:"-"`
+	Runtime   string        `json:"-"`
+	Memory    string        `json:"-"`
+	CPUs      string        `json:"-"`
+	Pids      string        `json:"-"`
+	Startup   time.Duration `json:"-"`
+	Digest    string        `json:"-"`
+	Artifact  string        `json:"-"`
 }
 
-func LoadCatalog(ctx context.Context) ([]Plugin, error) {
+func LoadCatalog(ctx context.Context, path string) ([]Plugin, error) {
+	if path != "" {
+		return LoadCatalogManifest(path)
+	}
+	return LoadLabelCatalog(ctx)
+}
+
+// LoadLabelCatalog builds a catalog from the labels of local Podman images.
+func LoadLabelCatalog(ctx context.Context) ([]Plugin, error) {
 	// Labels are part of the image list; querying them here avoids a separate
 	// podman inspect process (and its startup cost) for every image.
 	output, err := exec.CommandContext(ctx, "podman", "images",
@@ -89,18 +107,22 @@ func parseCatalog(output string) ([]Plugin, error) {
 		}
 
 		plugin := Plugin{
-			Key:     labels[pluginLabelKey],
-			Name:    labels[pluginLabelName],
-			Kind:    labels[pluginLabelKind],
-			Image:   imageID,
-			Format:  labels[pluginLabelFormat],
-			Path:    labels[pluginLabelPath],
-			ID:      labels[pluginLabelID],
-			Runtime: labels[pluginLabelRuntime],
-			Memory:  labels[pluginLabelMemory],
-			CPUs:    labels[pluginLabelCPUs],
-			Pids:    labels[pluginLabelPids],
-			Startup: startup,
+			Key:       labels[pluginLabelKey],
+			Name:      labels[pluginLabelName],
+			Kind:      labels[pluginLabelKind],
+			Developer: labels[pluginLabelDeveloper],
+			URL:       labels[pluginLabelURL],
+			Demo:      strings.EqualFold(labels[pluginLabelDemo], "true"),
+			Resource:  labels[pluginLabelResource],
+			Image:     fields[1],
+			Format:    labels[pluginLabelFormat],
+			Path:      labels[pluginLabelPath],
+			ID:        labels[pluginLabelID],
+			Runtime:   labels[pluginLabelRuntime],
+			Memory:    labels[pluginLabelMemory],
+			CPUs:      labels[pluginLabelCPUs],
+			Pids:      labels[pluginLabelPids],
+			Startup:   startup,
 		}
 		if plugin.Key == "" || plugin.Name == "" || plugin.Kind == "" || plugin.Format == "" || plugin.Path == "" {
 			return nil, fmt.Errorf("image %s is missing one of the vst-demo.plugin labels", imageID)

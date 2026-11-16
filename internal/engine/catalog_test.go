@@ -33,6 +33,10 @@ func TestParseCatalog(t *testing.T) {
 	first[pluginLabelCPUs] = "2"
 	first[pluginLabelPids] = "512"
 	first[pluginLabelStartup] = "12s"
+	first[pluginLabelDeveloper] = "Example Audio"
+	first[pluginLabelURL] = "https://example.com/alpha"
+	first[pluginLabelDemo] = "true"
+	first[pluginLabelResource] = "heavy"
 
 	second := requiredLabels("beta")
 
@@ -55,8 +59,12 @@ func TestParseCatalog(t *testing.T) {
 	}
 
 	alpha := plugins[0]
-	if alpha.Image != "id1" || alpha.Runtime != "wine" || alpha.Memory != "2g" || alpha.CPUs != "2" || alpha.Pids != "512" {
+	if alpha.Image != "localhost/alpha:dev" || alpha.Runtime != "wine" || alpha.Memory != "2g" || alpha.CPUs != "2" || alpha.Pids != "512" {
 		t.Fatalf("alpha labels were not parsed: %+v", alpha)
+	}
+	if alpha.Developer != "Example Audio" || alpha.URL != "https://example.com/alpha" ||
+		!alpha.Demo || alpha.Resource != "heavy" {
+		t.Fatalf("alpha metadata was not parsed: %+v", alpha)
 	}
 	if alpha.Startup != 12*time.Second {
 		t.Fatalf("alpha startup = %v, want 12s", alpha.Startup)

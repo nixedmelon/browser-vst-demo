@@ -12,6 +12,8 @@
 
 #define VST2_EFF_GET_PARAM_LABEL 6
 #define VST2_EFF_GET_PARAM_DISPLAY 7
+#define VST2_EFF_GET_CHUNK 23
+#define VST2_EFF_SET_CHUNK 24
 
 typedef AEffect *(*vst2_entry_t)(audioMasterCallback);
 
@@ -493,6 +495,58 @@ static void vst2_gui_destroy(plugin_instance_t *base) {
     instance->gui_open = false;
 }
 
+static bool vst2_save_state(plugin_instance_t *base, uint8_t **data, size_t *size, char *error,
+                            size_t error_size) {
+    vst2_instance_t *instance = (vst2_instance_t *)base;
+    if (!instance || !instance->effect || !instance->effect->dispatcher) {
+        set_error(error, error_size, "plugin is not loaded");
+        return false;
+    }
+
+    const int32_t indexes[] = {0, 1};
+    for (size_t index = 0; index < sizeof(indexes) / sizeof(indexes[0]); index++) {
+        void *chunk = NULL;
+        intptr_t length = instance->effect->dispatcher(instance->effect, VST2_EFF_GET_CHUNK,
+                                                       indexes[index], 0, &chunk, 0.0f);
+        if (length <= 0 || !chunk) continue;
+        uint8_t *copy = malloc((size_t)length + 1);
+        if (!copy) {
+            set_error(error, error_size, "out of memory");
+            return false;
+        }
+        copy[0] = (uint8_t)indexes[index];
+        memcpy(copy + 1, chunk, (size_t)length);
+        *data = copy;
+        *size = (size_t)length + 1;
+        return true;
+    }
+
+    set_error(error, error_size, "plugin does not provide a state chunk");
+    return false;
+}
+
+static bool vst2_load_state(plugin_instance_t *base, const uint8_t *data, size_t size, char *error,
+                            size_t error_size) {
+    vst2_instance_t *instance = (vst2_instance_t *)base;
+    if (!instance || !instance->effect || !instance->effect->dispatcher) {
+        set_error(error, error_size, "plugin is not loaded");
+        return false;
+    }
+    if (!data || size < 2) {
+        set_error(error, error_size, "invalid state chunk");
+        return false;
+    }
+
+    int32_t index = data[0];
+    intptr_t result = instance->effect->dispatcher(instance->effect, VST2_EFF_SET_CHUNK, index, (intptr_t)(size - 1),
+                                                   (void *)(data + 1), 0.0f);
+    if (!result) {
+        set_error(error, error_size, "plugin rejected its state chunk");
+        return false;
+    }
+    return true;
+}
+
 static void vst2_main_thread_tick(plugin_instance_t *base) {
     vst2_instance_t *instance = (vst2_instance_t *)base;
     if (!instance || !instance->effect) return;
@@ -521,6 +575,8 @@ static const plugin_format_t vst2_plugin_format = {
     .main_thread_tick = vst2_main_thread_tick,
     .param_count = vst2_param_count,
     .param_info = vst2_param_info,
+    .save_state = vst2_save_state,
+    .load_state = vst2_load_state,
 };
 
 const plugin_format_t *vst2_format(void) {

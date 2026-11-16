@@ -457,6 +457,96 @@ void   host__control_command__free_unpacked
   assert(message->base.descriptor == &host__control_command__descriptor);
   protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
 }
+void   host__save_state__init
+                     (Host__SaveState         *message)
+{
+  static const Host__SaveState init_value = HOST__SAVE_STATE__INIT;
+  *message = init_value;
+}
+size_t host__save_state__get_packed_size
+                     (const Host__SaveState *message)
+{
+  assert(message->base.descriptor == &host__save_state__descriptor);
+  return protobuf_c_message_get_packed_size ((const ProtobufCMessage*)(message));
+}
+size_t host__save_state__pack
+                     (const Host__SaveState *message,
+                      uint8_t       *out)
+{
+  assert(message->base.descriptor == &host__save_state__descriptor);
+  return protobuf_c_message_pack ((const ProtobufCMessage*)message, out);
+}
+size_t host__save_state__pack_to_buffer
+                     (const Host__SaveState *message,
+                      ProtobufCBuffer *buffer)
+{
+  assert(message->base.descriptor == &host__save_state__descriptor);
+  return protobuf_c_message_pack_to_buffer ((const ProtobufCMessage*)message, buffer);
+}
+Host__SaveState *
+       host__save_state__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data)
+{
+  return (Host__SaveState *)
+     protobuf_c_message_unpack (&host__save_state__descriptor,
+                                allocator, len, data);
+}
+void   host__save_state__free_unpacked
+                     (Host__SaveState *message,
+                      ProtobufCAllocator *allocator)
+{
+  if(!message)
+    return;
+  assert(message->base.descriptor == &host__save_state__descriptor);
+  protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
+}
+void   host__load_state__init
+                     (Host__LoadState         *message)
+{
+  static const Host__LoadState init_value = HOST__LOAD_STATE__INIT;
+  *message = init_value;
+}
+size_t host__load_state__get_packed_size
+                     (const Host__LoadState *message)
+{
+  assert(message->base.descriptor == &host__load_state__descriptor);
+  return protobuf_c_message_get_packed_size ((const ProtobufCMessage*)(message));
+}
+size_t host__load_state__pack
+                     (const Host__LoadState *message,
+                      uint8_t       *out)
+{
+  assert(message->base.descriptor == &host__load_state__descriptor);
+  return protobuf_c_message_pack ((const ProtobufCMessage*)message, out);
+}
+size_t host__load_state__pack_to_buffer
+                     (const Host__LoadState *message,
+                      ProtobufCBuffer *buffer)
+{
+  assert(message->base.descriptor == &host__load_state__descriptor);
+  return protobuf_c_message_pack_to_buffer ((const ProtobufCMessage*)message, buffer);
+}
+Host__LoadState *
+       host__load_state__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data)
+{
+  return (Host__LoadState *)
+     protobuf_c_message_unpack (&host__load_state__descriptor,
+                                allocator, len, data);
+}
+void   host__load_state__free_unpacked
+                     (Host__LoadState *message,
+                      ProtobufCAllocator *allocator)
+{
+  if(!message)
+    return;
+  assert(message->base.descriptor == &host__load_state__descriptor);
+  protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
+}
 void   host__editor_command__init
                      (Host__EditorCommand         *message)
 {
@@ -725,6 +815,96 @@ void   host__event__free_unpacked
   if(!message)
     return;
   assert(message->base.descriptor == &host__event__descriptor);
+  protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
+}
+void   host__state_saved__init
+                     (Host__StateSaved         *message)
+{
+  static const Host__StateSaved init_value = HOST__STATE_SAVED__INIT;
+  *message = init_value;
+}
+size_t host__state_saved__get_packed_size
+                     (const Host__StateSaved *message)
+{
+  assert(message->base.descriptor == &host__state_saved__descriptor);
+  return protobuf_c_message_get_packed_size ((const ProtobufCMessage*)(message));
+}
+size_t host__state_saved__pack
+                     (const Host__StateSaved *message,
+                      uint8_t       *out)
+{
+  assert(message->base.descriptor == &host__state_saved__descriptor);
+  return protobuf_c_message_pack ((const ProtobufCMessage*)message, out);
+}
+size_t host__state_saved__pack_to_buffer
+                     (const Host__StateSaved *message,
+                      ProtobufCBuffer *buffer)
+{
+  assert(message->base.descriptor == &host__state_saved__descriptor);
+  return protobuf_c_message_pack_to_buffer ((const ProtobufCMessage*)message, buffer);
+}
+Host__StateSaved *
+       host__state_saved__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data)
+{
+  return (Host__StateSaved *)
+     protobuf_c_message_unpack (&host__state_saved__descriptor,
+                                allocator, len, data);
+}
+void   host__state_saved__free_unpacked
+                     (Host__StateSaved *message,
+                      ProtobufCAllocator *allocator)
+{
+  if(!message)
+    return;
+  assert(message->base.descriptor == &host__state_saved__descriptor);
+  protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
+}
+void   host__state_loaded__init
+                     (Host__StateLoaded         *message)
+{
+  static const Host__StateLoaded init_value = HOST__STATE_LOADED__INIT;
+  *message = init_value;
+}
+size_t host__state_loaded__get_packed_size
+                     (const Host__StateLoaded *message)
+{
+  assert(message->base.descriptor == &host__state_loaded__descriptor);
+  return protobuf_c_message_get_packed_size ((const ProtobufCMessage*)(message));
+}
+size_t host__state_loaded__pack
+                     (const Host__StateLoaded *message,
+                      uint8_t       *out)
+{
+  assert(message->base.descriptor == &host__state_loaded__descriptor);
+  return protobuf_c_message_pack ((const ProtobufCMessage*)message, out);
+}
+size_t host__state_loaded__pack_to_buffer
+                     (const Host__StateLoaded *message,
+                      ProtobufCBuffer *buffer)
+{
+  assert(message->base.descriptor == &host__state_loaded__descriptor);
+  return protobuf_c_message_pack_to_buffer ((const ProtobufCMessage*)message, buffer);
+}
+Host__StateLoaded *
+       host__state_loaded__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data)
+{
+  return (Host__StateLoaded *)
+     protobuf_c_message_unpack (&host__state_loaded__descriptor,
+                                allocator, len, data);
+}
+void   host__state_loaded__free_unpacked
+                     (Host__StateLoaded *message,
+                      ProtobufCAllocator *allocator)
+{
+  if(!message)
+    return;
+  assert(message->base.descriptor == &host__state_loaded__descriptor);
   protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
 }
 void   host__ready__init
@@ -1483,7 +1663,7 @@ const ProtobufCMessageDescriptor host__command_batch__descriptor =
   (ProtobufCMessageInit) host__command_batch__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor host__control_command__field_descriptors[5] =
+static const ProtobufCFieldDescriptor host__control_command__field_descriptors[7] =
 {
   {
     "editor",
@@ -1545,18 +1725,44 @@ static const ProtobufCFieldDescriptor host__control_command__field_descriptors[5
     PROTOBUF_C_FIELD_FLAG_ONEOF,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "save_state",
+    6,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_MESSAGE,
+    offsetof(Host__ControlCommand, command_case),
+    offsetof(Host__ControlCommand, save_state),
+    &host__save_state__descriptor,
+    NULL,
+    PROTOBUF_C_FIELD_FLAG_ONEOF,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "load_state",
+    7,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_MESSAGE,
+    offsetof(Host__ControlCommand, command_case),
+    offsetof(Host__ControlCommand, load_state),
+    &host__load_state__descriptor,
+    NULL,
+    PROTOBUF_C_FIELD_FLAG_ONEOF,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned host__control_command__field_indices_by_name[] = {
   0,   /* field[0] = editor */
   3,   /* field[3] = key */
+  6,   /* field[6] = load_state */
   1,   /* field[1] = pointer */
   4,   /* field[4] = quit */
+  5,   /* field[5] = save_state */
   2,   /* field[2] = scroll */
 };
 static const ProtobufCIntRange host__control_command__number_ranges[1 + 1] =
 {
   { 1, 0 },
-  { 0, 5 }
+  { 0, 7 }
 };
 const ProtobufCMessageDescriptor host__control_command__descriptor =
 {
@@ -1566,11 +1772,67 @@ const ProtobufCMessageDescriptor host__control_command__descriptor =
   "Host__ControlCommand",
   "host",
   sizeof(Host__ControlCommand),
-  5,
+  7,
   host__control_command__field_descriptors,
   host__control_command__field_indices_by_name,
   1,  host__control_command__number_ranges,
   (ProtobufCMessageInit) host__control_command__init,
+  NULL,NULL,NULL    /* reserved[123] */
+};
+#define host__save_state__field_descriptors NULL
+#define host__save_state__field_indices_by_name NULL
+#define host__save_state__number_ranges NULL
+const ProtobufCMessageDescriptor host__save_state__descriptor =
+{
+  PROTOBUF_C__MESSAGE_DESCRIPTOR_MAGIC,
+  "host.SaveState",
+  "SaveState",
+  "Host__SaveState",
+  "host",
+  sizeof(Host__SaveState),
+  0,
+  host__save_state__field_descriptors,
+  host__save_state__field_indices_by_name,
+  0,  host__save_state__number_ranges,
+  (ProtobufCMessageInit) host__save_state__init,
+  NULL,NULL,NULL    /* reserved[123] */
+};
+static const ProtobufCFieldDescriptor host__load_state__field_descriptors[1] =
+{
+  {
+    "data",
+    1,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_BYTES,
+    0,   /* quantifier_offset */
+    offsetof(Host__LoadState, data),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+};
+static const unsigned host__load_state__field_indices_by_name[] = {
+  0,   /* field[0] = data */
+};
+static const ProtobufCIntRange host__load_state__number_ranges[1 + 1] =
+{
+  { 1, 0 },
+  { 0, 1 }
+};
+const ProtobufCMessageDescriptor host__load_state__descriptor =
+{
+  PROTOBUF_C__MESSAGE_DESCRIPTOR_MAGIC,
+  "host.LoadState",
+  "LoadState",
+  "Host__LoadState",
+  "host",
+  sizeof(Host__LoadState),
+  1,
+  host__load_state__field_descriptors,
+  host__load_state__field_indices_by_name,
+  1,  host__load_state__number_ranges,
+  (ProtobufCMessageInit) host__load_state__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
 static const ProtobufCFieldDescriptor host__editor_command__field_descriptors[1] =
@@ -1821,7 +2083,7 @@ const ProtobufCMessageDescriptor host__quit__descriptor =
   (ProtobufCMessageInit) host__quit__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor host__event__field_descriptors[5] =
+static const ProtobufCFieldDescriptor host__event__field_descriptors[7] =
 {
   {
     "ready",
@@ -1883,18 +2145,44 @@ static const ProtobufCFieldDescriptor host__event__field_descriptors[5] =
     PROTOBUF_C_FIELD_FLAG_ONEOF,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "state_saved",
+    6,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_MESSAGE,
+    offsetof(Host__Event, event_case),
+    offsetof(Host__Event, state_saved),
+    &host__state_saved__descriptor,
+    NULL,
+    PROTOBUF_C_FIELD_FLAG_ONEOF,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "state_loaded",
+    7,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_MESSAGE,
+    offsetof(Host__Event, event_case),
+    offsetof(Host__Event, state_loaded),
+    &host__state_loaded__descriptor,
+    NULL,
+    PROTOBUF_C_FIELD_FLAG_ONEOF,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned host__event__field_indices_by_name[] = {
   2,   /* field[2] = editor */
   1,   /* field[1] = error */
   4,   /* field[4] = parameters */
   0,   /* field[0] = ready */
+  6,   /* field[6] = state_loaded */
+  5,   /* field[5] = state_saved */
   3,   /* field[3] = video */
 };
 static const ProtobufCIntRange host__event__number_ranges[1 + 1] =
 {
   { 1, 0 },
-  { 0, 5 }
+  { 0, 7 }
 };
 const ProtobufCMessageDescriptor host__event__descriptor =
 {
@@ -1904,11 +2192,100 @@ const ProtobufCMessageDescriptor host__event__descriptor =
   "Host__Event",
   "host",
   sizeof(Host__Event),
-  5,
+  7,
   host__event__field_descriptors,
   host__event__field_indices_by_name,
   1,  host__event__number_ranges,
   (ProtobufCMessageInit) host__event__init,
+  NULL,NULL,NULL    /* reserved[123] */
+};
+static const ProtobufCFieldDescriptor host__state_saved__field_descriptors[1] =
+{
+  {
+    "data",
+    1,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_BYTES,
+    0,   /* quantifier_offset */
+    offsetof(Host__StateSaved, data),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+};
+static const unsigned host__state_saved__field_indices_by_name[] = {
+  0,   /* field[0] = data */
+};
+static const ProtobufCIntRange host__state_saved__number_ranges[1 + 1] =
+{
+  { 1, 0 },
+  { 0, 1 }
+};
+const ProtobufCMessageDescriptor host__state_saved__descriptor =
+{
+  PROTOBUF_C__MESSAGE_DESCRIPTOR_MAGIC,
+  "host.StateSaved",
+  "StateSaved",
+  "Host__StateSaved",
+  "host",
+  sizeof(Host__StateSaved),
+  1,
+  host__state_saved__field_descriptors,
+  host__state_saved__field_indices_by_name,
+  1,  host__state_saved__number_ranges,
+  (ProtobufCMessageInit) host__state_saved__init,
+  NULL,NULL,NULL    /* reserved[123] */
+};
+static const ProtobufCFieldDescriptor host__state_loaded__field_descriptors[2] =
+{
+  {
+    "ok",
+    1,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_BOOL,
+    0,   /* quantifier_offset */
+    offsetof(Host__StateLoaded, ok),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "error",
+    2,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_STRING,
+    0,   /* quantifier_offset */
+    offsetof(Host__StateLoaded, error),
+    NULL,
+    &protobuf_c_empty_string,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+};
+static const unsigned host__state_loaded__field_indices_by_name[] = {
+  1,   /* field[1] = error */
+  0,   /* field[0] = ok */
+};
+static const ProtobufCIntRange host__state_loaded__number_ranges[1 + 1] =
+{
+  { 1, 0 },
+  { 0, 2 }
+};
+const ProtobufCMessageDescriptor host__state_loaded__descriptor =
+{
+  PROTOBUF_C__MESSAGE_DESCRIPTOR_MAGIC,
+  "host.StateLoaded",
+  "StateLoaded",
+  "Host__StateLoaded",
+  "host",
+  sizeof(Host__StateLoaded),
+  2,
+  host__state_loaded__field_descriptors,
+  host__state_loaded__field_indices_by_name,
+  1,  host__state_loaded__number_ranges,
+  (ProtobufCMessageInit) host__state_loaded__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
 static const ProtobufCFieldDescriptor host__ready__field_descriptors[1] =

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -17,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"vst-browser-demo/internal/config"
 	"vst-browser-demo/internal/hostpb"
 	"vst-browser-demo/internal/proto"
 )
@@ -98,31 +100,61 @@ type errorMessage struct {
 	Message string `json:"message"`
 }
 
+type snapshotNode struct {
+	ID         string `json:"id"`
+	Plugin     string `json:"plugin"`
+	State      []byte `json:"state,omitempty"`
+	StateError string `json:"state_error,omitempty"`
+}
+
+const snapshotVersion = 1
+
+type snapshotMessage struct {
+	Op        string         `json:"op"`
+	Version   int            `json:"version"`
+	RequestID string         `json:"request_id,omitempty"`
+	Nodes     []snapshotNode `json:"nodes"`
+	Edges     []Edge         `json:"edges"`
+	Error     string         `json:"error,omitempty"`
+}
+
+type restoreResultMessage struct {
+	Op        string `json:"op"`
+	RequestID string `json:"request_id,omitempty"`
+	OK        bool   `json:"ok"`
+	Error     string `json:"error,omitempty"`
+}
+
 type clientMessage struct {
-	Op       string  `json:"op"`
-	ID       string  `json:"id"`
-	Plugin   string  `json:"plugin"`
-	From     string  `json:"from"`
-	To       string  `json:"to"`
-	Node     string  `json:"node"`
-	Key      int     `json:"key"`
-	Velocity float64 `json:"velocity"`
-	Open     bool    `json:"open"`
-	X        int     `json:"x"`
-	Y        int     `json:"y"`
-	Button   int     `json:"button"`
-	Kind     string  `json:"kind"`
-	Delta    int     `json:"delta"`
-	Keysym   uint32  `json:"keysym"`
-	Down     bool    `json:"down"`
-	Param    uint32  `json:"param"`
-	Value    float64 `json:"value"`
+	Op        string         `json:"op"`
+	Version   int            `json:"version,omitempty"`
+	RequestID string         `json:"request_id,omitempty"`
+	ID        string         `json:"id"`
+	Plugin    string         `json:"plugin"`
+	From      string         `json:"from"`
+	To        string         `json:"to"`
+	Node      string         `json:"node"`
+	Key       int            `json:"key"`
+	Velocity  float64        `json:"velocity"`
+	Open      bool           `json:"open"`
+	X         int            `json:"x"`
+	Y         int            `json:"y"`
+	Button    int            `json:"button"`
+	Kind      string         `json:"kind"`
+	Delta     int            `json:"delta"`
+	Keysym    uint32         `json:"keysym"`
+	Down      bool           `json:"down"`
+	Param     uint32         `json:"param"`
+	Value     float64        `json:"value"`
+	Nodes     []snapshotNode `json:"nodes"`
+	Edges     []Edge         `json:"edges"`
 }
 
 type Engine struct {
-	ID      string
-	WorkDir string
-	Catalog []Plugin
+	ID        string
+	WorkDir   string
+	Catalog   []Plugin
+	HostImage string
 
 	graph        atomic.Pointer[Graph]
 	graphMu      sync.Mutex
@@ -137,16 +169,25 @@ type Engine struct {
 	ctx          context.Context
 	startOnce    sync.Once
 	closing      atomic.Bool
+
+	stateOpMu    sync.Mutex
+	stateMu      sync.Mutex
+	stateWaiters map[string]chan stateResult
 }
 
-func Run(id, sock string) error {
-	workDir, err := os.MkdirTemp("", "vst-demo-"+id+"-")
+type stateResult struct {
+	data []byte
+	err  error
+}
+
+func Run(cfg config.Engine) error {
+	workDir, err := os.MkdirTemp("", "vst-demo-"+cfg.ID+"-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(workDir)
 
-	listener, err := net.Listen("unix", sock)
+	listener, err := net.Listen("unix", cfg.Socket)
 	if err != nil {
 		return err
 	}
@@ -161,13 +202,15 @@ func Run(id, sock string) error {
 	defer cancel()
 
 	engine := &Engine{
-		ID:         id,
-		WorkDir:    workDir,
-		events:     make(map[string][]*hostpb.AudioEvent),
-		out:        make(chan proto.Frame, 1024),
-		conn:       connection,
-		nodeEvents: make(chan nodeEvent, 64),
-		ctx:        ctx,
+		ID:           cfg.ID,
+		WorkDir:      workDir,
+		HostImage:    cfg.HostImage,
+		events:       make(map[string][]*hostpb.AudioEvent),
+		out:          make(chan proto.Frame, 1024),
+		conn:         connection,
+		nodeEvents:   make(chan nodeEvent, 64),
+		ctx:          ctx,
+		stateWaiters: make(map[string]chan stateResult),
 	}
 	engine.graph.Store(newGraph())
 
@@ -175,7 +218,7 @@ func Run(id, sock string) error {
 	go engine.eventLoop(ctx)
 
 	catalogContext, catalogCancel := context.WithTimeout(ctx, 20*time.Second)
-	catalog, err := LoadCatalog(catalogContext)
+	catalog, err := LoadCatalog(catalogContext, cfg.CatalogFile)
 	catalogCancel()
 	if err != nil {
 		engine.sendJSON(errorMessage{Op: "error", Message: err.Error()}, true)
@@ -314,6 +357,18 @@ func (e *Engine) handleHostEvent(event nodeEvent) {
 		event.node.Parameters = parameters
 		event.node.mu.Unlock()
 		e.sendJSON(parametersMessage{Op: "parameters", Node: event.node.ID, Parameters: parameters}, true)
+	case *hostpb.Event_StateSaved:
+		e.deliverState(event.node.ID, append([]byte(nil), payload.StateSaved.Data...), nil)
+	case *hostpb.Event_StateLoaded:
+		if payload.StateLoaded.Ok {
+			e.deliverState(event.node.ID, nil, nil)
+		} else {
+			message := payload.StateLoaded.Error
+			if message == "" {
+				message = "plugin rejected state load"
+			}
+			e.deliverState(event.node.ID, nil, errors.New(message))
+		}
 	case *hostpb.Event_Error:
 		log.Printf("session %s node %s (%s): host error: %s", e.ID, event.node.ID, event.node.Name, payload.Error.Message)
 		event.node.mu.Lock()
@@ -364,6 +419,12 @@ func (e *Engine) handleClient(message clientMessage) {
 		e.startOnce.Do(func() {
 			go e.audioLoop(e.ctx)
 		})
+	case "sync":
+		e.syncClient()
+	case "snapshot":
+		e.snapshot(message.RequestID)
+	case "restore":
+		e.restore(message.RequestID, message.Version, message.Nodes, message.Edges)
 	case "add_node":
 		e.addNode(message)
 	case "remove_node":
@@ -396,6 +457,213 @@ func (e *Engine) handleClient(message clientMessage) {
 		e.control(message.Node, &hostpb.ControlCommand{Command: &hostpb.ControlCommand_Key{
 			Key: &hostpb.KeyCommand{Keysym: message.Keysym, Down: message.Down},
 		}})
+	}
+}
+
+func (e *Engine) syncClient() {
+	e.sendJSON(catalogMessage{Op: "catalog", Plugins: e.Catalog}, true)
+	e.sendState()
+	graph := e.graph.Load()
+	if graph == nil {
+		return
+	}
+	for _, node := range graph.Nodes {
+		node.mu.Lock()
+		parameters := append([]Parameter(nil), node.Parameters...)
+		nodeID := node.ID
+		node.mu.Unlock()
+		e.sendJSON(parametersMessage{Op: "parameters", Node: nodeID, Parameters: parameters}, true)
+	}
+}
+
+func (e *Engine) snapshot(requestID string) {
+	e.stateOpMu.Lock()
+	defer e.stateOpMu.Unlock()
+
+	graph := e.graph.Load()
+	if graph == nil || e.closing.Load() {
+		e.sendJSON(snapshotMessage{
+			Op:        "snapshot",
+			Version:   snapshotVersion,
+			RequestID: requestID,
+			Error:     "graph is not ready",
+		}, true)
+		return
+	}
+
+	nodes := make([]snapshotNode, 0, len(graph.Nodes))
+	for _, node := range graph.Nodes {
+		if !node.isReady() {
+			e.sendJSON(snapshotMessage{
+				Op:        "snapshot",
+				Version:   snapshotVersion,
+				RequestID: requestID,
+				Error:     fmt.Sprintf("node %s is not ready", node.ID),
+			}, true)
+			return
+		}
+		saved := snapshotNode{ID: node.ID, Plugin: node.PluginKey}
+		state, err := e.requestState(node, &hostpb.ControlCommand{
+			Command: &hostpb.ControlCommand_SaveState{SaveState: &hostpb.SaveState{}},
+		})
+		if err != nil {
+			saved.StateError = err.Error()
+			log.Printf("session %s node %s (%s): state save failed: %v", e.ID, node.ID, node.Name, err)
+		} else {
+			saved.State = state
+		}
+		nodes = append(nodes, saved)
+	}
+
+	e.sendJSON(snapshotMessage{
+		Op:        "snapshot",
+		Version:   snapshotVersion,
+		RequestID: requestID,
+		Nodes:     nodes,
+		Edges:     graph.Edges,
+	}, true)
+}
+
+// restore rebuilds a graph from a snapshot on a fresh engine. Node containers
+// start sequentially; plugin state and parameters follow once each node is
+// ready.
+func (e *Engine) restore(requestID string, version int, nodes []snapshotNode, edges []Edge) {
+	e.stateOpMu.Lock()
+	defer e.stateOpMu.Unlock()
+
+	if version != snapshotVersion {
+		e.sendJSON(restoreResultMessage{Op: "restore_result", RequestID: requestID, Error: fmt.Sprintf("unsupported snapshot version %d", version)}, true)
+		return
+	}
+
+	graph := e.graph.Load()
+	if graph == nil {
+		e.sendJSON(restoreResultMessage{Op: "restore_result", RequestID: requestID, Error: "engine graph is not ready"}, true)
+		return
+	}
+	if len(graph.Nodes) > 0 {
+		e.sendJSON(restoreResultMessage{Op: "restore_result", RequestID: requestID, Error: "engine already has nodes"}, true)
+		return
+	}
+
+	for _, saved := range nodes {
+		plugin, exists := pluginByKey(e.Catalog, saved.Plugin)
+		if !exists {
+			e.sendJSON(restoreResultMessage{
+				Op:        "restore_result",
+				RequestID: requestID,
+				Error:     fmt.Sprintf("unknown plugin %q", saved.Plugin),
+			}, true)
+			return
+		}
+		node := &Node{
+			ID:        saved.ID,
+			PluginKey: saved.Plugin,
+			Name:      plugin.Name,
+			Kind:      plugin.Kind,
+			Status:    "starting",
+			plugin:    plugin,
+		}
+
+		e.graphMu.Lock()
+		graph := e.graph.Load().clone()
+		err := graph.addNode(node)
+		if err == nil {
+			e.graph.Store(graph)
+		}
+		e.graphMu.Unlock()
+		if err != nil {
+			e.sendJSON(restoreResultMessage{Op: "restore_result", RequestID: requestID, Error: err.Error()}, true)
+			return
+		}
+		e.sendNode(node)
+		e.sendState()
+
+		e.startNode(node)
+		if !node.isReady() {
+			e.sendJSON(restoreResultMessage{
+				Op:        "restore_result",
+				RequestID: requestID,
+				Error:     fmt.Sprintf("node %s failed to start", node.ID),
+			}, true)
+			return
+		}
+		if len(saved.State) > 0 {
+			if _, err := e.requestState(node, &hostpb.ControlCommand{
+				Command: &hostpb.ControlCommand_LoadState{LoadState: &hostpb.LoadState{Data: saved.State}},
+			}); err != nil {
+				log.Printf("session %s node %s (%s): state load failed: %v", e.ID, node.ID, node.Name, err)
+			}
+		}
+	}
+
+	e.graphMu.Lock()
+	graph = e.graph.Load().clone()
+	for _, edge := range edges {
+		if err := graph.connect(edge.From, edge.To); err != nil {
+			e.graphMu.Unlock()
+			e.sendJSON(restoreResultMessage{
+				Op:        "restore_result",
+				RequestID: requestID,
+				Error:     fmt.Sprintf("cannot restore edge %s -> %s: %v", edge.From, edge.To, err),
+			}, true)
+			return
+		}
+	}
+	e.graph.Store(graph)
+	e.graphMu.Unlock()
+
+	e.sendState()
+	e.sendJSON(restoreResultMessage{Op: "restore_result", RequestID: requestID, OK: true}, true)
+}
+
+func (n *Node) isReady() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.Status == "ready" && n.conn != nil
+}
+
+func (e *Engine) requestState(node *Node, command *hostpb.ControlCommand) ([]byte, error) {
+	waiter := make(chan stateResult, 1)
+	e.stateMu.Lock()
+	if _, exists := e.stateWaiters[node.ID]; exists {
+		e.stateMu.Unlock()
+		return nil, errors.New("state request already pending")
+	}
+	e.stateWaiters[node.ID] = waiter
+	e.stateMu.Unlock()
+	defer func() {
+		e.stateMu.Lock()
+		delete(e.stateWaiters, node.ID)
+		e.stateMu.Unlock()
+	}()
+
+	connection := node.readyConnection()
+	if connection == nil {
+		return nil, fmt.Errorf("node %s is not ready", node.ID)
+	}
+	if !e.sendControlOn(node, connection, command) {
+		return nil, fmt.Errorf("cannot send state request to node %s", node.ID)
+	}
+
+	select {
+	case result := <-waiter:
+		return result.data, result.err
+	case <-time.After(30 * time.Second):
+		return nil, fmt.Errorf("state request for node %s timed out", node.ID)
+	}
+}
+
+func (e *Engine) deliverState(nodeID string, data []byte, err error) {
+	e.stateMu.Lock()
+	waiter := e.stateWaiters[nodeID]
+	e.stateMu.Unlock()
+	if waiter == nil {
+		return
+	}
+	select {
+	case waiter <- stateResult{data: data, err: err}:
+	default:
 	}
 }
 
@@ -456,13 +724,14 @@ func (e *Engine) addNode(message clientMessage) {
 }
 
 func (e *Engine) startNode(node *Node) {
+	startedAt := time.Now()
 	dir := filepath.Join(e.WorkDir, sanitize(node.ID))
 	if err := os.MkdirAll(dir, 0777); err != nil {
 		e.failNode(node, err)
 		return
 	}
 	name := containerName(e.ID, node.ID)
-	if err := startNodeContainer(name, e.ID, dir, node.plugin); err != nil {
+	if err := startNodeContainer(name, e.ID, dir, node.plugin, e.HostImage); err != nil {
 		e.failNode(node, err)
 		return
 	}
@@ -499,6 +768,7 @@ func (e *Engine) startNode(node *Node) {
 	openEditor := node.EditorOpen
 	node.mu.Unlock()
 
+	log.Printf("session %s node %s (%s) ready in %s", e.ID, node.ID, node.Name, time.Since(startedAt))
 	e.sendNode(node)
 	e.sendState()
 	go connection.readControl(node, e.nodeEvents)

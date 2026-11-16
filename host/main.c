@@ -76,6 +76,34 @@ static bool send_ready(int fd) {
     return send_event(fd, &event);
 }
 
+static bool send_state_saved(int fd, const uint8_t *data, size_t size) {
+    Host__Event event = HOST__EVENT__INIT;
+    Host__StateSaved saved = HOST__STATE_SAVED__INIT;
+    saved.data.data = (uint8_t *)data;
+    saved.data.len = size;
+    event.event_case = HOST__EVENT__EVENT_STATE_SAVED;
+    event.state_saved = &saved;
+
+    size_t packed = host__event__get_packed_size(&event);
+    if (packed > (1u << 24)) return false;
+    uint8_t *buffer = malloc(packed);
+    if (!buffer) return false;
+    host__event__pack(&event, buffer);
+    bool sent = proto_write_frame(fd, PROTO_FRAME_EVENT, buffer, (uint32_t)packed);
+    free(buffer);
+    return sent;
+}
+
+static bool send_state_loaded(int fd, bool ok, const char *message) {
+    Host__Event event = HOST__EVENT__INIT;
+    Host__StateLoaded loaded = HOST__STATE_LOADED__INIT;
+    loaded.ok = ok;
+    loaded.error = (char *)(message ? message : "");
+    event.event_case = HOST__EVENT__EVENT_STATE_LOADED;
+    event.state_loaded = &loaded;
+    return send_event(fd, &event);
+}
+
 static bool send_parameters(int fd, plugin_instance_t *instance, const plugin_format_t *format) {
     Host__Event event = HOST__EVENT__INIT;
     Host__ParameterList list = HOST__PARAMETER_LIST__INIT;
@@ -402,6 +430,41 @@ static void handle_command_batch(Host__CommandBatch *batch, plugin_instance_t *i
         case HOST__CONTROL_COMMAND__COMMAND_QUIT:
             g_running = 0;
             break;
+        case HOST__CONTROL_COMMAND__COMMAND_SAVE_STATE: {
+            if (!format->save_state) {
+                send_error(control_fd, "plugin format does not support state saving");
+                break;
+            }
+            char state_error[512] = {0};
+            uint8_t *data = NULL;
+            size_t size = 0;
+            if (!format->save_state(instance, &data, &size, state_error, sizeof(state_error))) {
+                send_error(control_fd, state_error[0] ? state_error : "state save failed");
+                free(data);
+                break;
+            }
+            if (!send_state_saved(control_fd, data, size)) {
+                send_error(control_fd, "cannot send plugin state");
+            }
+            free(data);
+            break;
+        }
+        case HOST__CONTROL_COMMAND__COMMAND_LOAD_STATE: {
+            if (!format->load_state) {
+                send_state_loaded(control_fd, false, "plugin format does not support state loading");
+                break;
+            }
+            char state_error[512] = {0};
+            if (!format->load_state(instance, command->load_state->data.data,
+                                    command->load_state->data.len, state_error, sizeof(state_error))) {
+                send_state_loaded(control_fd, false,
+                                  state_error[0] ? state_error : "state load failed");
+                break;
+            }
+            send_state_loaded(control_fd, true, NULL);
+            send_parameters(control_fd, instance, format);
+            break;
+        }
         default:
             break;
         }
@@ -507,7 +570,12 @@ static int serve_socket(const char *socket_dir, const char *format_name, const c
         fprintf(stderr, "cannot send parameter list\n");
     }
 
-    uint8_t read_buffer[8192];
+    size_t read_capacity = 64 * 1024;
+    uint8_t *read_buffer = malloc(read_capacity);
+    if (!read_buffer) {
+        send_error(control_fd, "out of memory");
+        g_running = 0;
+    }
     size_t buffered = 0;
     bool gui_open = false;
     int gui_map_count = 0;
@@ -529,8 +597,16 @@ static int serve_socket(const char *socket_dir, const char *format_name, const c
         descriptor.revents = 0;
         int ready = poll(&descriptor, 1, 10);
         if (ready > 0 && (descriptor.revents & POLLIN)) {
-            if (buffered >= sizeof(read_buffer)) break;
-            ssize_t received = read(control_fd, read_buffer + buffered, sizeof(read_buffer) - buffered);
+            if (buffered == read_capacity) {
+                if (read_capacity >= (1u << 24)) break;
+                size_t capacity = read_capacity * 2;
+                if (capacity > (1u << 24)) capacity = (1u << 24);
+                uint8_t *grown = realloc(read_buffer, capacity);
+                if (!grown) break;
+                read_buffer = grown;
+                read_capacity = capacity;
+            }
+            ssize_t received = read(control_fd, read_buffer + buffered, read_capacity - buffered);
             if (received <= 0) break;
             buffered += (size_t)received;
 
@@ -570,6 +646,7 @@ static int serve_socket(const char *socket_dir, const char *format_name, const c
         }
     }
 
+    free(read_buffer);
     audio.stop = true;
     if (audio.conn_fd >= 0) shutdown(audio.conn_fd, SHUT_RDWR);
     pthread_join(audio_thread, NULL);

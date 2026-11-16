@@ -25,12 +25,16 @@ typedef struct Host__ParameterInfo Host__ParameterInfo;
 typedef struct Host__ParameterList Host__ParameterList;
 typedef struct Host__CommandBatch Host__CommandBatch;
 typedef struct Host__ControlCommand Host__ControlCommand;
+typedef struct Host__SaveState Host__SaveState;
+typedef struct Host__LoadState Host__LoadState;
 typedef struct Host__EditorCommand Host__EditorCommand;
 typedef struct Host__PointerCommand Host__PointerCommand;
 typedef struct Host__ScrollCommand Host__ScrollCommand;
 typedef struct Host__KeyCommand Host__KeyCommand;
 typedef struct Host__Quit Host__Quit;
 typedef struct Host__Event Host__Event;
+typedef struct Host__StateSaved Host__StateSaved;
+typedef struct Host__StateLoaded Host__StateLoaded;
 typedef struct Host__Ready Host__Ready;
 typedef struct Host__Error Host__Error;
 typedef struct Host__EditorState Host__EditorState;
@@ -178,7 +182,9 @@ typedef enum {
   HOST__CONTROL_COMMAND__COMMAND_POINTER = 2,
   HOST__CONTROL_COMMAND__COMMAND_SCROLL = 3,
   HOST__CONTROL_COMMAND__COMMAND_KEY = 4,
-  HOST__CONTROL_COMMAND__COMMAND_QUIT = 5
+  HOST__CONTROL_COMMAND__COMMAND_QUIT = 5,
+  HOST__CONTROL_COMMAND__COMMAND_SAVE_STATE = 6,
+  HOST__CONTROL_COMMAND__COMMAND_LOAD_STATE = 7
     PROTOBUF_C__FORCE_ENUM_TO_BE_INT_SIZE(HOST__CONTROL_COMMAND__COMMAND__CASE)
 } Host__ControlCommand__CommandCase;
 
@@ -189,14 +195,35 @@ struct  Host__ControlCommand
   union {
     Host__EditorCommand *editor;
     Host__KeyCommand *key;
+    Host__LoadState *load_state;
     Host__PointerCommand *pointer;
     Host__Quit *quit;
+    Host__SaveState *save_state;
     Host__ScrollCommand *scroll;
   };
 };
 #define HOST__CONTROL_COMMAND__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&host__control_command__descriptor) \
 , HOST__CONTROL_COMMAND__COMMAND__NOT_SET, {0} }
+
+
+struct  Host__SaveState
+{
+  ProtobufCMessage base;
+};
+#define HOST__SAVE_STATE__INIT \
+ { PROTOBUF_C_MESSAGE_INIT (&host__save_state__descriptor) \
+ }
+
+
+struct  Host__LoadState
+{
+  ProtobufCMessage base;
+  ProtobufCBinaryData data;
+};
+#define HOST__LOAD_STATE__INIT \
+ { PROTOBUF_C_MESSAGE_INIT (&host__load_state__descriptor) \
+, {0,NULL} }
 
 
 struct  Host__EditorCommand
@@ -260,7 +287,9 @@ typedef enum {
   HOST__EVENT__EVENT_ERROR = 2,
   HOST__EVENT__EVENT_EDITOR = 3,
   HOST__EVENT__EVENT_VIDEO = 4,
-  HOST__EVENT__EVENT_PARAMETERS = 5
+  HOST__EVENT__EVENT_PARAMETERS = 5,
+  HOST__EVENT__EVENT_STATE_SAVED = 6,
+  HOST__EVENT__EVENT_STATE_LOADED = 7
     PROTOBUF_C__FORCE_ENUM_TO_BE_INT_SIZE(HOST__EVENT__EVENT__CASE)
 } Host__Event__EventCase;
 
@@ -273,12 +302,35 @@ struct  Host__Event
     Host__Error *error;
     Host__ParameterList *parameters;
     Host__Ready *ready;
+    Host__StateLoaded *state_loaded;
+    Host__StateSaved *state_saved;
     Host__VideoFrame *video;
   };
 };
 #define HOST__EVENT__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&host__event__descriptor) \
 , HOST__EVENT__EVENT__NOT_SET, {0} }
+
+
+struct  Host__StateSaved
+{
+  ProtobufCMessage base;
+  ProtobufCBinaryData data;
+};
+#define HOST__STATE_SAVED__INIT \
+ { PROTOBUF_C_MESSAGE_INIT (&host__state_saved__descriptor) \
+, {0,NULL} }
+
+
+struct  Host__StateLoaded
+{
+  ProtobufCMessage base;
+  protobuf_c_boolean ok;
+  char *error;
+};
+#define HOST__STATE_LOADED__INIT \
+ { PROTOBUF_C_MESSAGE_INIT (&host__state_loaded__descriptor) \
+, 0, (char *)protobuf_c_empty_string }
 
 
 struct  Host__Ready
@@ -516,6 +568,44 @@ Host__ControlCommand *
 void   host__control_command__free_unpacked
                      (Host__ControlCommand *message,
                       ProtobufCAllocator *allocator);
+/* Host__SaveState methods */
+void   host__save_state__init
+                     (Host__SaveState         *message);
+size_t host__save_state__get_packed_size
+                     (const Host__SaveState   *message);
+size_t host__save_state__pack
+                     (const Host__SaveState   *message,
+                      uint8_t             *out);
+size_t host__save_state__pack_to_buffer
+                     (const Host__SaveState   *message,
+                      ProtobufCBuffer     *buffer);
+Host__SaveState *
+       host__save_state__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data);
+void   host__save_state__free_unpacked
+                     (Host__SaveState *message,
+                      ProtobufCAllocator *allocator);
+/* Host__LoadState methods */
+void   host__load_state__init
+                     (Host__LoadState         *message);
+size_t host__load_state__get_packed_size
+                     (const Host__LoadState   *message);
+size_t host__load_state__pack
+                     (const Host__LoadState   *message,
+                      uint8_t             *out);
+size_t host__load_state__pack_to_buffer
+                     (const Host__LoadState   *message,
+                      ProtobufCBuffer     *buffer);
+Host__LoadState *
+       host__load_state__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data);
+void   host__load_state__free_unpacked
+                     (Host__LoadState *message,
+                      ProtobufCAllocator *allocator);
 /* Host__EditorCommand methods */
 void   host__editor_command__init
                      (Host__EditorCommand         *message);
@@ -630,6 +720,44 @@ Host__Event *
 void   host__event__free_unpacked
                      (Host__Event *message,
                       ProtobufCAllocator *allocator);
+/* Host__StateSaved methods */
+void   host__state_saved__init
+                     (Host__StateSaved         *message);
+size_t host__state_saved__get_packed_size
+                     (const Host__StateSaved   *message);
+size_t host__state_saved__pack
+                     (const Host__StateSaved   *message,
+                      uint8_t             *out);
+size_t host__state_saved__pack_to_buffer
+                     (const Host__StateSaved   *message,
+                      ProtobufCBuffer     *buffer);
+Host__StateSaved *
+       host__state_saved__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data);
+void   host__state_saved__free_unpacked
+                     (Host__StateSaved *message,
+                      ProtobufCAllocator *allocator);
+/* Host__StateLoaded methods */
+void   host__state_loaded__init
+                     (Host__StateLoaded         *message);
+size_t host__state_loaded__get_packed_size
+                     (const Host__StateLoaded   *message);
+size_t host__state_loaded__pack
+                     (const Host__StateLoaded   *message,
+                      uint8_t             *out);
+size_t host__state_loaded__pack_to_buffer
+                     (const Host__StateLoaded   *message,
+                      ProtobufCBuffer     *buffer);
+Host__StateLoaded *
+       host__state_loaded__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data);
+void   host__state_loaded__free_unpacked
+                     (Host__StateLoaded *message,
+                      ProtobufCAllocator *allocator);
 /* Host__Ready methods */
 void   host__ready__init
                      (Host__Ready         *message);
@@ -738,6 +866,12 @@ typedef void (*Host__CommandBatch_Closure)
 typedef void (*Host__ControlCommand_Closure)
                  (const Host__ControlCommand *message,
                   void *closure_data);
+typedef void (*Host__SaveState_Closure)
+                 (const Host__SaveState *message,
+                  void *closure_data);
+typedef void (*Host__LoadState_Closure)
+                 (const Host__LoadState *message,
+                  void *closure_data);
 typedef void (*Host__EditorCommand_Closure)
                  (const Host__EditorCommand *message,
                   void *closure_data);
@@ -755,6 +889,12 @@ typedef void (*Host__Quit_Closure)
                   void *closure_data);
 typedef void (*Host__Event_Closure)
                  (const Host__Event *message,
+                  void *closure_data);
+typedef void (*Host__StateSaved_Closure)
+                 (const Host__StateSaved *message,
+                  void *closure_data);
+typedef void (*Host__StateLoaded_Closure)
+                 (const Host__StateLoaded *message,
                   void *closure_data);
 typedef void (*Host__Ready_Closure)
                  (const Host__Ready *message,
@@ -785,12 +925,16 @@ extern const ProtobufCMessageDescriptor host__parameter_info__descriptor;
 extern const ProtobufCMessageDescriptor host__parameter_list__descriptor;
 extern const ProtobufCMessageDescriptor host__command_batch__descriptor;
 extern const ProtobufCMessageDescriptor host__control_command__descriptor;
+extern const ProtobufCMessageDescriptor host__save_state__descriptor;
+extern const ProtobufCMessageDescriptor host__load_state__descriptor;
 extern const ProtobufCMessageDescriptor host__editor_command__descriptor;
 extern const ProtobufCMessageDescriptor host__pointer_command__descriptor;
 extern const ProtobufCMessageDescriptor host__scroll_command__descriptor;
 extern const ProtobufCMessageDescriptor host__key_command__descriptor;
 extern const ProtobufCMessageDescriptor host__quit__descriptor;
 extern const ProtobufCMessageDescriptor host__event__descriptor;
+extern const ProtobufCMessageDescriptor host__state_saved__descriptor;
+extern const ProtobufCMessageDescriptor host__state_loaded__descriptor;
 extern const ProtobufCMessageDescriptor host__ready__descriptor;
 extern const ProtobufCMessageDescriptor host__error__descriptor;
 extern const ProtobufCMessageDescriptor host__editor_state__descriptor;

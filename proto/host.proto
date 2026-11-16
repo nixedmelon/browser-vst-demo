@@ -67,7 +67,15 @@ message ControlCommand {
     ScrollCommand scroll = 3;
     KeyCommand key = 4;
     Quit quit = 5;
+    SaveState save_state = 6;
+    LoadState load_state = 7;
   }
+}
+
+message SaveState {}
+
+message LoadState {
+  bytes data = 1;
 }
 
 message EditorCommand {
@@ -108,7 +116,18 @@ message Event {
     EditorState editor = 3;
     VideoFrame video = 4;
     ParameterList parameters = 5;
+    StateSaved state_saved = 6;
+    StateLoaded state_loaded = 7;
   }
+}
+
+message StateSaved {
+  bytes data = 1;
+}
+
+message StateLoaded {
+  bool ok = 1;
+  string error = 2;
 }
 
 message Ready {

@@ -8,6 +8,7 @@
 #include "public.sdk/source/vst/hosting/pluginterfacesupport.h"
 #include "public.sdk/source/vst/utility/stringconvert.h"
 #include "pluginterfaces/base/funknown.h"
+#include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/base/ipluginbase.h"
 #include "pluginterfaces/base/smartpointer.h"
 #include "pluginterfaces/base/ustring.h"
@@ -181,6 +182,88 @@ private:
     std::atomic<uint32> ref_count_{1};
 };
 
+class MemoryStream final : public IBStream {
+public:
+    tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override {
+        if (!obj) return kInvalidArgument;
+        *obj = nullptr;
+        if (uid_matches(iid, FUnknown::iid) || uid_matches(iid, IBStream::iid)) {
+            *obj = static_cast<IBStream*>(this);
+            addRef();
+            return kResultOk;
+        }
+        return kNoInterface;
+    }
+
+    uint32 PLUGIN_API addRef() override { return ++ref_count_; }
+
+    uint32 PLUGIN_API release() override {
+        // MemoryStream instances live on the caller's stack; never delete here.
+        return --ref_count_;
+    }
+
+    tresult PLUGIN_API read(void* buffer, int32 numBytes, int32* numBytesRead) override {
+        if (numBytes < 0 || (!buffer && numBytes > 0)) return kInvalidArgument;
+        int64_t available = static_cast<int64_t>(data_.size()) - position_;
+        if (available < 0) available = 0;
+        int32_t count = numBytes;
+        if (count > available) count = static_cast<int32_t>(available);
+        if (count > 0) memcpy(buffer, data_.data() + position_, static_cast<size_t>(count));
+        position_ += count;
+        if (numBytesRead) *numBytesRead = count;
+        return kResultOk;
+    }
+
+    tresult PLUGIN_API write(void* buffer, int32 numBytes, int32* numBytesWritten) override {
+        if (numBytes < 0 || (!buffer && numBytes > 0)) return kInvalidArgument;
+        size_t needed = static_cast<size_t>(position_) + static_cast<size_t>(numBytes);
+        if (needed > data_.size()) data_.resize(needed, 0);
+        if (numBytes > 0) memcpy(data_.data() + position_, buffer, static_cast<size_t>(numBytes));
+        position_ = static_cast<int64_t>(needed);
+        if (numBytesWritten) *numBytesWritten = numBytes;
+        return kResultOk;
+    }
+
+    tresult PLUGIN_API seek(int64 pos, int32 mode, int64* result) override {
+        int64_t target = 0;
+        switch (mode) {
+            case kIBSeekSet:
+                target = pos;
+                break;
+            case kIBSeekCur:
+                target = position_ + pos;
+                break;
+            case kIBSeekEnd:
+                target = static_cast<int64_t>(data_.size()) + pos;
+                break;
+            default:
+                return kInvalidArgument;
+        }
+        if (target < 0) return kInvalidArgument;
+        position_ = target;
+        if (result) *result = target;
+        return kResultOk;
+    }
+
+    tresult PLUGIN_API tell(int64* pos) override {
+        if (!pos) return kInvalidArgument;
+        *pos = position_;
+        return kResultOk;
+    }
+
+    const std::vector<uint8_t>& data() const { return data_; }
+
+    void reset(const uint8_t* data, size_t size) {
+        data_.assign(data, data + size);
+        position_ = 0;
+    }
+
+private:
+    std::vector<uint8_t> data_;
+    int64_t position_ = 0;
+    std::atomic<uint32> ref_count_{1};
+};
+
 class HostContext final : public HostApplication {
 public:
     HostContext() : run_loop_(new RunLoop()) {
@@ -347,6 +430,8 @@ struct Vst3Instance {
     ParameterChanges params{256};
     std::vector<PendingEvent> pending_events;
     std::vector<PendingParam> pending_params;
+    std::mutex controller_param_mutex;
+    std::vector<PendingParam> controller_params;
     plugin_gui_resize_fn resize_callback = nullptr;
     void* resize_data = nullptr;
 };
@@ -842,6 +927,12 @@ static void vst3_set_param(plugin_instance_t* base, uint32_t id, double value) {
     if (scaled < 0.0) scaled = 0.0;
     if (scaled > 1.0) scaled = 1.0;
     instance->pending_params.push_back({id, scaled});
+    {
+        // Controllers must be updated on the main thread. The processor still
+        // receives the values through IParameterChanges on the audio thread.
+        std::lock_guard<std::mutex> lock(instance->controller_param_mutex);
+        instance->controller_params.push_back({id, scaled});
+    }
 }
 
 static uint32_t vst3_param_count(plugin_instance_t* base) {
@@ -959,6 +1050,16 @@ static void vst3_gui_destroy(plugin_instance_t* base) {
 static void vst3_main_thread_tick(plugin_instance_t* base) {
     auto* instance = reinterpret_cast<Vst3Instance*>(base);
     if (!instance || !instance->host) return;
+    if (instance->controller) {
+        std::vector<PendingParam> params;
+        {
+            std::lock_guard<std::mutex> lock(instance->controller_param_mutex);
+            params.swap(instance->controller_params);
+        }
+        for (const auto& param : params) {
+            instance->controller->setParamNormalized(param.id, param.value);
+        }
+    }
     instance->host->run_loop()->service();
     if (instance->gui_open && instance->view && instance->repaint_ticks > 0) {
         instance->repaint_ticks--;
@@ -989,6 +1090,96 @@ static void vst3_request_redraw(plugin_instance_t* base) {
     instance->redraw_ticks = 4;
 }
 
+static bool vst3_save_state(plugin_instance_t* base, uint8_t** data, size_t* size, char* error,
+                            size_t error_size) {
+    auto* instance = reinterpret_cast<Vst3Instance*>(base);
+    if (!instance || !instance->component) {
+        set_error(error, error_size, "plugin is not loaded");
+        return false;
+    }
+
+    MemoryStream component_state;
+    if (instance->component->getState(&component_state) != kResultOk) {
+        set_error(error, error_size, "plugin rejected component state save");
+        return false;
+    }
+
+    MemoryStream controller_state;
+    bool has_controller_state = false;
+    if (instance->controller && !instance->single_component) {
+        if (instance->controller->getState(&controller_state) == kResultOk) {
+            has_controller_state = true;
+        }
+    }
+
+    const uint32_t component_size = static_cast<uint32_t>(component_state.data().size());
+    const uint32_t controller_size =
+        has_controller_state ? static_cast<uint32_t>(controller_state.data().size()) : 0;
+    const size_t total = 12 + static_cast<size_t>(component_size) + static_cast<size_t>(controller_size);
+    uint8_t* buffer = static_cast<uint8_t*>(malloc(total));
+    if (!buffer) {
+        set_error(error, error_size, "out of memory");
+        return false;
+    }
+    memcpy(buffer, "VST3", 4);
+    memcpy(buffer + 4, &component_size, sizeof(component_size));
+    memcpy(buffer + 8, &controller_size, sizeof(controller_size));
+    memcpy(buffer + 12, component_state.data().data(), component_size);
+    if (controller_size > 0) {
+        memcpy(buffer + 12 + component_size, controller_state.data().data(), controller_size);
+    }
+    *data = buffer;
+    *size = total;
+    return true;
+}
+
+static bool vst3_load_state(plugin_instance_t* base, const uint8_t* data, size_t size, char* error,
+                            size_t error_size) {
+    auto* instance = reinterpret_cast<Vst3Instance*>(base);
+    if (!instance || !instance->component) {
+        set_error(error, error_size, "plugin is not loaded");
+        return false;
+    }
+    if (!data || size < 12 || memcmp(data, "VST3", 4) != 0) {
+        set_error(error, error_size, "invalid VST3 state");
+        return false;
+    }
+
+    uint32_t component_size = 0;
+    uint32_t controller_size = 0;
+    memcpy(&component_size, data + 4, sizeof(component_size));
+    memcpy(&controller_size, data + 8, sizeof(controller_size));
+    if (static_cast<size_t>(component_size) + static_cast<size_t>(controller_size) + 12 != size) {
+        set_error(error, error_size, "invalid VST3 state sizes");
+        return false;
+    }
+
+    const uint8_t* component_data = data + 12;
+    const uint8_t* controller_data = component_data + component_size;
+
+    MemoryStream component_stream;
+    component_stream.reset(component_data, component_size);
+    if (instance->component->setState(&component_stream) != kResultOk) {
+        set_error(error, error_size, "plugin rejected component state load");
+        return false;
+    }
+
+    if (instance->controller && !instance->single_component) {
+        MemoryStream sync_stream;
+        sync_stream.reset(component_data, component_size);
+        instance->controller->setComponentState(&sync_stream);
+        if (controller_size > 0) {
+            MemoryStream controller_stream;
+            controller_stream.reset(controller_data, controller_size);
+            if (instance->controller->setState(&controller_stream) != kResultOk) {
+                set_error(error, error_size, "plugin rejected controller state load");
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static const plugin_format_t vst3_plugin_format = {
     "vst3",
     vst3_load,
@@ -1009,6 +1200,8 @@ static const plugin_format_t vst3_plugin_format = {
     vst3_request_redraw,
     vst3_param_count,
     vst3_param_info,
+    vst3_save_state,
+    vst3_load_state,
 };
 
 extern "C" const plugin_format_t* vst3_format(void) {
