@@ -1,6 +1,7 @@
 package snapshots
 
 import (
+	"errors"
 	"testing"
 )
 
@@ -137,5 +138,53 @@ func TestEmptyInputs(t *testing.T) {
 	}
 	if manager.Delete("", "id") {
 		t.Fatal("empty delete succeeded")
+	}
+}
+
+func TestServiceLoadUsesGlobalID(t *testing.T) {
+	manager := New(10)
+	service := NewService(manager)
+
+	data := []byte(`{"op":"snapshot","version":1,"nodes":[],"edges":[]}`)
+	info, err := manager.Add("client-a", data)
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+
+	loaded, err := service.Load(info.ID)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if string(loaded) != string(data) {
+		t.Fatalf("loaded data = %q, want %q", loaded, data)
+	}
+
+	if _, err := service.Load("missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing load error = %v, want %v", err, ErrNotFound)
+	}
+}
+
+func TestSnapshotHasNodes(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		data string
+		want bool
+	}{
+		{name: "empty", data: `{"nodes":[],"edges":[]}`, want: false},
+		{name: "nodes", data: `{"nodes":[{"id":"n1","plugin":"surge-xt"}],"edges":[]}`, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := snapshotHasNodes([]byte(test.data))
+			if err != nil {
+				t.Fatalf("snapshotHasNodes: %v", err)
+			}
+			if got != test.want {
+				t.Fatalf("snapshotHasNodes = %v, want %v", got, test.want)
+			}
+		})
+	}
+
+	if _, err := snapshotHasNodes([]byte("not json")); err == nil {
+		t.Fatal("invalid snapshot data did not return an error")
 	}
 }

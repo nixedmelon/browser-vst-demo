@@ -502,6 +502,51 @@ void   host__save_state__free_unpacked
   assert(message->base.descriptor == &host__save_state__descriptor);
   protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
 }
+void   host__repaint__init
+                     (Host__Repaint         *message)
+{
+  static const Host__Repaint init_value = HOST__REPAINT__INIT;
+  *message = init_value;
+}
+size_t host__repaint__get_packed_size
+                     (const Host__Repaint *message)
+{
+  assert(message->base.descriptor == &host__repaint__descriptor);
+  return protobuf_c_message_get_packed_size ((const ProtobufCMessage*)(message));
+}
+size_t host__repaint__pack
+                     (const Host__Repaint *message,
+                      uint8_t       *out)
+{
+  assert(message->base.descriptor == &host__repaint__descriptor);
+  return protobuf_c_message_pack ((const ProtobufCMessage*)message, out);
+}
+size_t host__repaint__pack_to_buffer
+                     (const Host__Repaint *message,
+                      ProtobufCBuffer *buffer)
+{
+  assert(message->base.descriptor == &host__repaint__descriptor);
+  return protobuf_c_message_pack_to_buffer ((const ProtobufCMessage*)message, buffer);
+}
+Host__Repaint *
+       host__repaint__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data)
+{
+  return (Host__Repaint *)
+     protobuf_c_message_unpack (&host__repaint__descriptor,
+                                allocator, len, data);
+}
+void   host__repaint__free_unpacked
+                     (Host__Repaint *message,
+                      ProtobufCAllocator *allocator)
+{
+  if(!message)
+    return;
+  assert(message->base.descriptor == &host__repaint__descriptor);
+  protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
+}
 void   host__load_state__init
                      (Host__LoadState         *message)
 {
@@ -1663,7 +1708,7 @@ const ProtobufCMessageDescriptor host__command_batch__descriptor =
   (ProtobufCMessageInit) host__command_batch__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor host__control_command__field_descriptors[7] =
+static const ProtobufCFieldDescriptor host__control_command__field_descriptors[8] =
 {
   {
     "editor",
@@ -1749,6 +1794,18 @@ static const ProtobufCFieldDescriptor host__control_command__field_descriptors[7
     PROTOBUF_C_FIELD_FLAG_ONEOF,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "repaint",
+    8,
+    PROTOBUF_C_LABEL_NONE,
+    PROTOBUF_C_TYPE_MESSAGE,
+    offsetof(Host__ControlCommand, command_case),
+    offsetof(Host__ControlCommand, repaint),
+    &host__repaint__descriptor,
+    NULL,
+    PROTOBUF_C_FIELD_FLAG_ONEOF,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned host__control_command__field_indices_by_name[] = {
   0,   /* field[0] = editor */
@@ -1756,13 +1813,14 @@ static const unsigned host__control_command__field_indices_by_name[] = {
   6,   /* field[6] = load_state */
   1,   /* field[1] = pointer */
   4,   /* field[4] = quit */
+  7,   /* field[7] = repaint */
   5,   /* field[5] = save_state */
   2,   /* field[2] = scroll */
 };
 static const ProtobufCIntRange host__control_command__number_ranges[1 + 1] =
 {
   { 1, 0 },
-  { 0, 7 }
+  { 0, 8 }
 };
 const ProtobufCMessageDescriptor host__control_command__descriptor =
 {
@@ -1772,7 +1830,7 @@ const ProtobufCMessageDescriptor host__control_command__descriptor =
   "Host__ControlCommand",
   "host",
   sizeof(Host__ControlCommand),
-  7,
+  8,
   host__control_command__field_descriptors,
   host__control_command__field_indices_by_name,
   1,  host__control_command__number_ranges,
@@ -1795,6 +1853,24 @@ const ProtobufCMessageDescriptor host__save_state__descriptor =
   host__save_state__field_indices_by_name,
   0,  host__save_state__number_ranges,
   (ProtobufCMessageInit) host__save_state__init,
+  NULL,NULL,NULL    /* reserved[123] */
+};
+#define host__repaint__field_descriptors NULL
+#define host__repaint__field_indices_by_name NULL
+#define host__repaint__number_ranges NULL
+const ProtobufCMessageDescriptor host__repaint__descriptor =
+{
+  PROTOBUF_C__MESSAGE_DESCRIPTOR_MAGIC,
+  "host.Repaint",
+  "Repaint",
+  "Host__Repaint",
+  "host",
+  sizeof(Host__Repaint),
+  0,
+  host__repaint__field_descriptors,
+  host__repaint__field_indices_by_name,
+  0,  host__repaint__number_ranges,
+  (ProtobufCMessageInit) host__repaint__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
 static const ProtobufCFieldDescriptor host__load_state__field_descriptors[1] =

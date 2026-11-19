@@ -10,14 +10,22 @@ import (
 )
 
 func addTestSession(manager *SessionManager, id, token, clientID, workerID string, state sessionState) *Session {
+	now := time.Now()
 	session := &Session{
-		ID:           id,
-		Token:        token,
-		clientId:     clientID,
-		workerID:     workerID,
-		state:        state,
-		expiresAt:    time.Now().Add(maxSessionDuration),
-		lastActivity: time.Now(),
+		ID:        id,
+		Token:     token,
+		clientId:  clientID,
+		workerID:  workerID,
+		state:     state,
+		expiresAt: now.Add(maxSessionDuration),
+	}
+	switch state {
+	case sessionAttached:
+		session.lastActivity = now
+	case sessionAttaching:
+		session.attachDeadline = now.Add(sessionReservationTimeout)
+	case sessionDetached:
+		session.detachedAt = now
 	}
 	manager.mu.Lock()
 	manager.sessions[id] = session
@@ -25,8 +33,44 @@ func addTestSession(manager *SessionManager, id, token, clientID, workerID strin
 	return session
 }
 
+func addMaintenanceSession(manager *SessionManager, id string, state sessionState) *Session {
+	session := &Session{
+		ID:       id,
+		Token:    "token",
+		clientId: "client-" + id,
+		state:    state,
+	}
+	manager.mu.Lock()
+	manager.sessions[id] = session
+	manager.mu.Unlock()
+	return session
+}
+
+func readWarnings(t *testing.T, warnings <-chan time.Time, count int) []time.Time {
+	t.Helper()
+	got := make([]time.Time, 0, count)
+	for len(got) < count {
+		select {
+		case expiresAt := <-warnings:
+			got = append(got, expiresAt)
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for warning %d of %d", len(got)+1, count)
+		}
+	}
+	return got
+}
+
+func assertNoWarning(t *testing.T, warnings <-chan time.Time) {
+	t.Helper()
+	select {
+	case expiresAt := <-warnings:
+		t.Fatalf("unexpected warning for %s", expiresAt)
+	default:
+	}
+}
+
 func TestValidateSessionToken(t *testing.T) {
-	manager := NewSessionManager(nil, nil)
+	manager := NewSessionManager(nil, SessionOptions{}, nil)
 	session := addTestSession(manager, "session-1", "secret-token", "client-1", "worker-1", sessionAttached)
 
 	validated, err := manager.Validate("session-1", "secret-token")
@@ -51,54 +95,36 @@ func TestValidateSessionToken(t *testing.T) {
 	}
 }
 
-func TestLimitAndTouch(t *testing.T) {
-	manager := NewSessionManager(nil, nil)
+func TestTouchRefreshesActivity(t *testing.T) {
+	manager := NewSessionManager(nil, SessionOptions{}, nil)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	manager.now = func() time.Time { return now }
 	session := addTestSession(manager, "session-1", "token", "client-1", "", sessionAttached)
-
-	expiresAt, maxDuration, ok := manager.Limit(session)
-	if !ok {
-		t.Fatal("limit was not reported")
-	}
-	if maxDuration != maxSessionDuration {
-		t.Fatalf("max duration = %s, want %s", maxDuration, maxSessionDuration)
-	}
-	if !expiresAt.Equal(session.expiresAt) {
-		t.Fatalf("expires at = %s, want %s", expiresAt, session.expiresAt)
-	}
-
 	session.mu.Lock()
 	session.lastActivity = time.Time{}
+	session.idleWarningSent = true
 	session.mu.Unlock()
-	before := time.Now()
+
 	manager.Touch(session)
+
 	session.mu.Lock()
 	activity := session.lastActivity
+	warned := session.idleWarningSent
 	session.mu.Unlock()
-	if activity.Before(before) {
-		t.Fatalf("last activity = %s, want at or after %s", activity, before)
+	if !activity.Equal(now) {
+		t.Fatalf("last activity = %s, want %s", activity, now)
+	}
+	if warned {
+		t.Fatal("touch did not reset the idle warning")
 	}
 
 	manager.Touch(nil)
-	if _, _, ok := manager.Limit(nil); ok {
-		t.Fatal("limit reported for a nil session")
-	}
-
-	session.mu.Lock()
-	session.expiresAt = time.Time{}
-	session.mu.Unlock()
-	if _, _, ok := manager.Limit(session); ok {
-		t.Fatal("limit reported for a session without a cap")
-	}
 }
 
 func TestDeleteRemovesSession(t *testing.T) {
-	manager := NewSessionManager(nil, nil)
+	manager := NewSessionManager(nil, SessionOptions{}, nil)
 	session := addTestSession(manager, "session-1", "token", "client-1", "worker-1", sessionAttached)
-	session.initTimeout = time.AfterFunc(time.Hour, func() {})
-	session.idleTimer = time.AfterFunc(time.Hour, func() {})
-	session.detachTimer = time.AfterFunc(time.Hour, func() {})
-	session.expiryTimer = time.AfterFunc(time.Hour, func() {})
-	session.resumeTimer = time.AfterFunc(time.Hour, func() {})
+	session.SetWarningNotifier(func(time.Time) {})
 
 	manager.Delete(session)
 
@@ -109,13 +135,7 @@ func TestDeleteRemovesSession(t *testing.T) {
 	deleted := session.deleted
 	state := session.state
 	workerID := session.workerID
-	timers := []*time.Timer{
-		session.initTimeout,
-		session.idleTimer,
-		session.detachTimer,
-		session.expiryTimer,
-		session.resumeTimer,
-	}
+	notifier := session.notifier
 	session.mu.Unlock()
 	if !deleted {
 		t.Fatal("session was not marked deleted")
@@ -126,26 +146,303 @@ func TestDeleteRemovesSession(t *testing.T) {
 	if workerID != "" {
 		t.Fatalf("worker id = %q, want empty", workerID)
 	}
-	for _, timer := range timers {
-		if timer != nil {
-			t.Fatal("session timer was not cleared")
-		}
+	if notifier != nil {
+		t.Fatal("session notifier was not cleared")
 	}
 }
 
-func TestExpireDetachedDeletesSession(t *testing.T) {
-	manager := NewSessionManager(nil, nil)
-	session := addTestSession(manager, "session-1", "token", "client-1", "", sessionDetached)
-
-	manager.expireDetached(session)
-
-	if _, err := manager.Get("session-1"); !errors.Is(err, ErrSessionMissing) {
-		t.Fatalf("get after expiry error = %v, want %v", err, ErrSessionMissing)
+func TestMaintainOnceExpiry(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	cases := []struct {
+		name        string
+		state       sessionState
+		setup       func(*Session)
+		wantDeleted bool
+	}{
+		{
+			name:  "attaching before deadline",
+			state: sessionAttaching,
+			setup: func(session *Session) { session.attachDeadline = base.Add(time.Second) },
+		},
+		{
+			name:        "attaching at deadline",
+			state:       sessionAttaching,
+			setup:       func(session *Session) { session.attachDeadline = base },
+			wantDeleted: true,
+		},
+		{
+			name:  "attached fresh",
+			state: sessionAttached,
+			setup: func(session *Session) { session.lastActivity = base },
+		},
+		{
+			name:        "attached at idle timeout",
+			state:       sessionAttached,
+			setup:       func(session *Session) { session.lastActivity = base.Add(-sessionIdleTimeout) },
+			wantDeleted: true,
+		},
+		{
+			name:  "detached snapshot in flight",
+			state: sessionDetached,
+			setup: func(session *Session) { session.detachedAt = time.Time{} },
+		},
+		{
+			name:  "detached within grace",
+			state: sessionDetached,
+			setup: func(session *Session) {
+				session.detachedAt = base.Add(-detachGrace + time.Second)
+			},
+		},
+		{
+			name:  "detached at grace",
+			state: sessionDetached,
+			setup: func(session *Session) {
+				session.detachedAt = base.Add(-detachGrace)
+			},
+			wantDeleted: true,
+		},
+		{
+			name:  "cap while attached",
+			state: sessionAttached,
+			setup: func(session *Session) {
+				session.lastActivity = base
+				session.expiresAt = base
+			},
+			wantDeleted: true,
+		},
+		{
+			name:  "cap while attaching",
+			state: sessionAttaching,
+			setup: func(session *Session) {
+				session.attachDeadline = base.Add(time.Minute)
+				session.expiresAt = base.Add(-time.Second)
+			},
+			wantDeleted: true,
+		},
+		{
+			name:  "cap while detached",
+			state: sessionDetached,
+			setup: func(session *Session) {
+				session.detachedAt = base.Add(-time.Second)
+				session.expiresAt = base
+			},
+			wantDeleted: true,
+		},
+		{
+			name:  "deleted ignored",
+			state: sessionAttached,
+			setup: func(session *Session) {
+				session.deleted = true
+				session.lastActivity = base.Add(-time.Hour)
+			},
+		},
+		{
+			name:  "stopping ignored",
+			state: sessionStopping,
+			setup: func(session *Session) { session.lastActivity = base.Add(-time.Hour) },
+		},
 	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			manager := NewSessionManager(nil, SessionOptions{}, nil)
+			session := addMaintenanceSession(manager, "session-1", testCase.state)
+			session.expiresAt = time.Time{}
+			testCase.setup(session)
+
+			manager.maintainOnce(base)
+
+			_, err := manager.Get("session-1")
+			deleted := errors.Is(err, ErrSessionMissing)
+			if deleted != testCase.wantDeleted {
+				t.Fatalf("deleted = %v, want %v", deleted, testCase.wantDeleted)
+			}
+		})
+	}
+}
+
+func TestMaintainOnceCapWarning(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	manager := NewSessionManager(nil, SessionOptions{}, nil)
+	manager.now = func() time.Time { return base }
+	session := addMaintenanceSession(manager, "session-1", sessionAttached)
+	capDeadline := base.Add(4 * time.Minute)
+	session.expiresAt = capDeadline
+	session.lastActivity = base
+	warnings := make(chan time.Time, 4)
+	session.SetWarningNotifier(func(expiresAt time.Time) { warnings <- expiresAt })
+
+	manager.maintainOnce(base)
+	if got := readWarnings(t, warnings, 1); !got[0].Equal(capDeadline) {
+		t.Fatalf("cap warning = %s, want %s", got[0], capDeadline)
+	}
+
+	manager.maintainOnce(base)
+	assertNoWarning(t, warnings)
+
+	manager.Touch(session)
+	manager.maintainOnce(base)
+	assertNoWarning(t, warnings)
+
+	session.SetWarningNotifier(func(expiresAt time.Time) { warnings <- expiresAt })
+	manager.maintainOnce(base)
+	if got := readWarnings(t, warnings, 1); !got[0].Equal(capDeadline) {
+		t.Fatalf("cap warning after reattach = %s, want %s", got[0], capDeadline)
+	}
+}
+
+func TestMaintainOnceIdleWarning(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	manager := NewSessionManager(nil, SessionOptions{}, nil)
+	manager.now = func() time.Time { return base }
+	session := addMaintenanceSession(manager, "session-1", sessionAttached)
+	session.lastActivity = base.Add(-(sessionIdleTimeout - 30*time.Second))
+	warnings := make(chan time.Time, 4)
+	session.SetWarningNotifier(func(expiresAt time.Time) { warnings <- expiresAt })
+
+	manager.maintainOnce(base)
+	if got := readWarnings(t, warnings, 1); !got[0].Equal(base.Add(30 * time.Second)) {
+		t.Fatalf("idle warning = %s, want %s", got[0], base.Add(30*time.Second))
+	}
+	manager.maintainOnce(base)
+	assertNoWarning(t, warnings)
+
+	later := base.Add(10 * time.Second)
+	manager.now = func() time.Time { return later }
+	manager.Touch(session)
+	manager.maintainOnce(later)
+	assertNoWarning(t, warnings)
+
+	due := later.Add(sessionIdleTimeout - 30*time.Second)
+	manager.maintainOnce(due)
+	if got := readWarnings(t, warnings, 1); !got[0].Equal(later.Add(sessionIdleTimeout)) {
+		t.Fatalf("idle warning after touch = %s, want %s", got[0], later.Add(sessionIdleTimeout))
+	}
+}
+
+func TestMaintainOnceWarningOrdering(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	manager := NewSessionManager(nil, SessionOptions{}, nil)
+	capDeadline := base.Add(30 * time.Second)
+	idleDeadline := base.Add(50 * time.Second)
+	session := addMaintenanceSession(manager, "session-1", sessionAttached)
+	session.expiresAt = capDeadline
+	session.lastActivity = base.Add(-(sessionIdleTimeout - 50*time.Second))
+	warnings := make(chan time.Time, 4)
+	session.SetWarningNotifier(func(expiresAt time.Time) { warnings <- expiresAt })
+
+	manager.maintainOnce(base)
+
+	got := readWarnings(t, warnings, 2)
+	if !got[0].Equal(idleDeadline) || !got[1].Equal(capDeadline) {
+		t.Fatalf("warning order = %v, want [%s %s] (nearest last)", got, idleDeadline, capDeadline)
+	}
+}
+
+func TestMaintainOnceWarningNeedsNotifier(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	manager := NewSessionManager(nil, SessionOptions{}, nil)
+	session := addMaintenanceSession(manager, "session-1", sessionAttached)
+	capDeadline := base.Add(time.Minute)
+	session.expiresAt = capDeadline
+	session.lastActivity = base
+
+	manager.maintainOnce(base)
+	session.mu.Lock()
+	sent := session.capWarningSent
+	session.mu.Unlock()
+	if sent {
+		t.Fatal("warning was marked sent without a notifier")
+	}
+
+	warnings := make(chan time.Time, 2)
+	session.SetWarningNotifier(func(expiresAt time.Time) { warnings <- expiresAt })
+	manager.maintainOnce(base)
+	if got := readWarnings(t, warnings, 1); !got[0].Equal(capDeadline) {
+		t.Fatalf("cap warning = %s, want %s", got[0], capDeadline)
+	}
+}
+
+func TestSkipSessionExpirationStillIdles(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	manager := NewSessionManager(nil, SessionOptions{SkipSessionExpiration: true}, nil)
+	session := addMaintenanceSession(manager, "session-1", sessionAttached)
+	session.lastActivity = base
+	warnings := make(chan time.Time, 2)
+	session.SetWarningNotifier(func(expiresAt time.Time) { warnings <- expiresAt })
+
+	manager.maintainOnce(base)
+	assertNoWarning(t, warnings)
+	if _, err := manager.Get("session-1"); err != nil {
+		t.Fatalf("fresh uncapped session was deleted: %v", err)
+	}
+
+	session.mu.Lock()
+	session.lastActivity = base.Add(-sessionIdleTimeout)
+	session.mu.Unlock()
+	manager.maintainOnce(base)
+	if _, err := manager.Get("session-1"); !errors.Is(err, ErrSessionMissing) {
+		t.Fatalf("idle uncapped session error = %v, want %v", err, ErrSessionMissing)
+	}
+}
+
+func TestDetachClearsNotifierAndStartsGrace(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	manager := NewSessionManager(nil, SessionOptions{}, nil)
+	manager.now = func() time.Time { return base }
+	session := addTestSession(manager, "session-1", "token", "client-1", "", sessionAttached)
+	session.workerConnection = &worker.Connection{}
+	session.SetWarningNotifier(func(time.Time) {})
+	session.capWarningSent = true
+	session.idleWarningSent = true
+
+	if err := manager.Detach(session); err != nil {
+		t.Fatalf("detach: %v", err)
+	}
+
+	session.mu.Lock()
+	state := session.state
+	activity := session.lastActivity
+	detachedAt := session.detachedAt
+	notifier := session.notifier
+	capWarned := session.capWarningSent
+	idleWarned := session.idleWarningSent
+	session.mu.Unlock()
+	if state != sessionDetached {
+		t.Fatalf("state = %q, want %q", state, sessionDetached)
+	}
+	if !activity.IsZero() {
+		t.Fatalf("last activity = %s, want zero", activity)
+	}
+	if !detachedAt.Equal(base) {
+		t.Fatalf("detached at = %s, want %s", detachedAt, base)
+	}
+	if notifier != nil {
+		t.Fatal("detach did not clear the notifier")
+	}
+	if capWarned || idleWarned {
+		t.Fatalf("warning flags = %v/%v, want false/false", capWarned, idleWarned)
+	}
+
+	manager.maintainOnce(base.Add(detachGrace - time.Second))
+	if _, err := manager.Get("session-1"); err != nil {
+		t.Fatalf("session expired before grace: %v", err)
+	}
+	manager.maintainOnce(base.Add(detachGrace))
+	if _, err := manager.Get("session-1"); !errors.Is(err, ErrSessionMissing) {
+		t.Fatalf("session error at grace = %v, want %v", err, ErrSessionMissing)
+	}
+}
+
+func TestShutdownStopsMaintenance(t *testing.T) {
+	manager := NewSessionManager(nil, SessionOptions{}, nil)
+	manager.Start()
+	manager.Shutdown()
+	manager.Shutdown()
 }
 
 func TestWorkerRemovalEvictsMatchingSession(t *testing.T) {
-	manager := NewSessionManager(nil, nil)
+	manager := NewSessionManager(nil, SessionOptions{}, nil)
 	matching := addTestSession(manager, "session-1", "token", "client-1", "worker-1", sessionAttached)
 	other := addTestSession(manager, "session-2", "token", "client-2", "worker-2", sessionAttached)
 
@@ -161,7 +458,7 @@ func TestWorkerRemovalEvictsMatchingSession(t *testing.T) {
 
 func TestSnapshotOperationsRequireConnection(t *testing.T) {
 	service := snapshots.NewService(snapshots.New(1))
-	manager := NewSessionManager(nil, service)
+	manager := NewSessionManager(nil, SessionOptions{}, service)
 	session := addTestSession(manager, "session-1", "token", "client-1", "", sessionAttached)
 
 	if _, err := manager.DoSnapshot(context.Background(), session); !errors.Is(err, snapshots.ErrConnection) {
@@ -179,7 +476,7 @@ func TestSnapshotOperationsRequireConnection(t *testing.T) {
 }
 
 func TestDetachRejectsInvalidState(t *testing.T) {
-	manager := NewSessionManager(nil, nil)
+	manager := NewSessionManager(nil, SessionOptions{}, nil)
 	detached := addTestSession(manager, "session-1", "token", "client-1", "", sessionDetached)
 	if err := manager.Detach(detached); err != invalidSessionState {
 		t.Fatalf("detached detach error = %v, want %v", err, invalidSessionState)

@@ -659,6 +659,7 @@ type ControlCommand struct {
 	//	*ControlCommand_Quit
 	//	*ControlCommand_SaveState
 	//	*ControlCommand_LoadState
+	//	*ControlCommand_Repaint
 	Command       isControlCommand_Command `protobuf_oneof:"command"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -764,6 +765,15 @@ func (x *ControlCommand) GetLoadState() *LoadState {
 	return nil
 }
 
+func (x *ControlCommand) GetRepaint() *Repaint {
+	if x != nil {
+		if x, ok := x.Command.(*ControlCommand_Repaint); ok {
+			return x.Repaint
+		}
+	}
+	return nil
+}
+
 type isControlCommand_Command interface {
 	isControlCommand_Command()
 }
@@ -796,6 +806,10 @@ type ControlCommand_LoadState struct {
 	LoadState *LoadState `protobuf:"bytes,7,opt,name=load_state,json=loadState,proto3,oneof"`
 }
 
+type ControlCommand_Repaint struct {
+	Repaint *Repaint `protobuf:"bytes,8,opt,name=repaint,proto3,oneof"`
+}
+
 func (*ControlCommand_Editor) isControlCommand_Command() {}
 
 func (*ControlCommand_Pointer) isControlCommand_Command() {}
@@ -809,6 +823,8 @@ func (*ControlCommand_Quit) isControlCommand_Command() {}
 func (*ControlCommand_SaveState) isControlCommand_Command() {}
 
 func (*ControlCommand_LoadState) isControlCommand_Command() {}
+
+func (*ControlCommand_Repaint) isControlCommand_Command() {}
 
 type SaveState struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -846,6 +862,42 @@ func (*SaveState) Descriptor() ([]byte, []int) {
 	return file_host_proto_rawDescGZIP(), []int{10}
 }
 
+type Repaint struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Repaint) Reset() {
+	*x = Repaint{}
+	mi := &file_host_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Repaint) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Repaint) ProtoMessage() {}
+
+func (x *Repaint) ProtoReflect() protoreflect.Message {
+	mi := &file_host_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Repaint.ProtoReflect.Descriptor instead.
+func (*Repaint) Descriptor() ([]byte, []int) {
+	return file_host_proto_rawDescGZIP(), []int{11}
+}
+
 type LoadState struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Data          []byte                 `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
@@ -855,7 +907,7 @@ type LoadState struct {
 
 func (x *LoadState) Reset() {
 	*x = LoadState{}
-	mi := &file_host_proto_msgTypes[11]
+	mi := &file_host_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -867,7 +919,7 @@ func (x *LoadState) String() string {
 func (*LoadState) ProtoMessage() {}
 
 func (x *LoadState) ProtoReflect() protoreflect.Message {
-	mi := &file_host_proto_msgTypes[11]
+	mi := &file_host_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -880,7 +932,7 @@ func (x *LoadState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoadState.ProtoReflect.Descriptor instead.
 func (*LoadState) Descriptor() ([]byte, []int) {
-	return file_host_proto_rawDescGZIP(), []int{11}
+	return file_host_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *LoadState) GetData() []byte {
@@ -899,7 +951,7 @@ type EditorCommand struct {
 
 func (x *EditorCommand) Reset() {
 	*x = EditorCommand{}
-	mi := &file_host_proto_msgTypes[12]
+	mi := &file_host_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -911,7 +963,7 @@ func (x *EditorCommand) String() string {
 func (*EditorCommand) ProtoMessage() {}
 
 func (x *EditorCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_host_proto_msgTypes[12]
+	mi := &file_host_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -924,7 +976,7 @@ func (x *EditorCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EditorCommand.ProtoReflect.Descriptor instead.
 func (*EditorCommand) Descriptor() ([]byte, []int) {
-	return file_host_proto_rawDescGZIP(), []int{12}
+	return file_host_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *EditorCommand) GetOpen() bool {
@@ -946,7 +998,7 @@ type PointerCommand struct {
 
 func (x *PointerCommand) Reset() {
 	*x = PointerCommand{}
-	mi := &file_host_proto_msgTypes[13]
+	mi := &file_host_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -958,7 +1010,7 @@ func (x *PointerCommand) String() string {
 func (*PointerCommand) ProtoMessage() {}
 
 func (x *PointerCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_host_proto_msgTypes[13]
+	mi := &file_host_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -971,7 +1023,7 @@ func (x *PointerCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PointerCommand.ProtoReflect.Descriptor instead.
 func (*PointerCommand) Descriptor() ([]byte, []int) {
-	return file_host_proto_rawDescGZIP(), []int{13}
+	return file_host_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *PointerCommand) GetX() int32 {
@@ -1013,7 +1065,7 @@ type ScrollCommand struct {
 
 func (x *ScrollCommand) Reset() {
 	*x = ScrollCommand{}
-	mi := &file_host_proto_msgTypes[14]
+	mi := &file_host_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1025,7 +1077,7 @@ func (x *ScrollCommand) String() string {
 func (*ScrollCommand) ProtoMessage() {}
 
 func (x *ScrollCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_host_proto_msgTypes[14]
+	mi := &file_host_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1038,7 +1090,7 @@ func (x *ScrollCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScrollCommand.ProtoReflect.Descriptor instead.
 func (*ScrollCommand) Descriptor() ([]byte, []int) {
-	return file_host_proto_rawDescGZIP(), []int{14}
+	return file_host_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ScrollCommand) GetX() int32 {
@@ -1072,7 +1124,7 @@ type KeyCommand struct {
 
 func (x *KeyCommand) Reset() {
 	*x = KeyCommand{}
-	mi := &file_host_proto_msgTypes[15]
+	mi := &file_host_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1084,7 +1136,7 @@ func (x *KeyCommand) String() string {
 func (*KeyCommand) ProtoMessage() {}
 
 func (x *KeyCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_host_proto_msgTypes[15]
+	mi := &file_host_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1097,7 +1149,7 @@ func (x *KeyCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyCommand.ProtoReflect.Descriptor instead.
 func (*KeyCommand) Descriptor() ([]byte, []int) {
-	return file_host_proto_rawDescGZIP(), []int{15}
+	return file_host_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *KeyCommand) GetKeysym() uint32 {
@@ -1122,7 +1174,7 @@ type Quit struct {
 
 func (x *Quit) Reset() {
 	*x = Quit{}
-	mi := &file_host_proto_msgTypes[16]
+	mi := &file_host_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1134,7 +1186,7 @@ func (x *Quit) String() string {
 func (*Quit) ProtoMessage() {}
 
 func (x *Quit) ProtoReflect() protoreflect.Message {
-	mi := &file_host_proto_msgTypes[16]
+	mi := &file_host_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1147,7 +1199,7 @@ func (x *Quit) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Quit.ProtoReflect.Descriptor instead.
 func (*Quit) Descriptor() ([]byte, []int) {
-	return file_host_proto_rawDescGZIP(), []int{16}
+	return file_host_proto_rawDescGZIP(), []int{17}
 }
 
 type Event struct {
@@ -1168,7 +1220,7 @@ type Event struct {
 
 func (x *Event) Reset() {
 	*x = Event{}
-	mi := &file_host_proto_msgTypes[17]
+	mi := &file_host_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1180,7 +1232,7 @@ func (x *Event) String() string {
 func (*Event) ProtoMessage() {}
 
 func (x *Event) ProtoReflect() protoreflect.Message {
-	mi := &file_host_proto_msgTypes[17]
+	mi := &file_host_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1193,7 +1245,7 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Event.ProtoReflect.Descriptor instead.
 func (*Event) Descriptor() ([]byte, []int) {
-	return file_host_proto_rawDescGZIP(), []int{17}
+	return file_host_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *Event) GetEvent() isEvent_Event {
@@ -1321,7 +1373,7 @@ type StateSaved struct {
 
 func (x *StateSaved) Reset() {
 	*x = StateSaved{}
-	mi := &file_host_proto_msgTypes[18]
+	mi := &file_host_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1333,7 +1385,7 @@ func (x *StateSaved) String() string {
 func (*StateSaved) ProtoMessage() {}
 
 func (x *StateSaved) ProtoReflect() protoreflect.Message {
-	mi := &file_host_proto_msgTypes[18]
+	mi := &file_host_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1346,7 +1398,7 @@ func (x *StateSaved) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StateSaved.ProtoReflect.Descriptor instead.
 func (*StateSaved) Descriptor() ([]byte, []int) {
-	return file_host_proto_rawDescGZIP(), []int{18}
+	return file_host_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *StateSaved) GetData() []byte {
@@ -1366,7 +1418,7 @@ type StateLoaded struct {
 
 func (x *StateLoaded) Reset() {
 	*x = StateLoaded{}
-	mi := &file_host_proto_msgTypes[19]
+	mi := &file_host_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1378,7 +1430,7 @@ func (x *StateLoaded) String() string {
 func (*StateLoaded) ProtoMessage() {}
 
 func (x *StateLoaded) ProtoReflect() protoreflect.Message {
-	mi := &file_host_proto_msgTypes[19]
+	mi := &file_host_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1391,7 +1443,7 @@ func (x *StateLoaded) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StateLoaded.ProtoReflect.Descriptor instead.
 func (*StateLoaded) Descriptor() ([]byte, []int) {
-	return file_host_proto_rawDescGZIP(), []int{19}
+	return file_host_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *StateLoaded) GetOk() bool {
@@ -1417,7 +1469,7 @@ type Ready struct {
 
 func (x *Ready) Reset() {
 	*x = Ready{}
-	mi := &file_host_proto_msgTypes[20]
+	mi := &file_host_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1429,7 +1481,7 @@ func (x *Ready) String() string {
 func (*Ready) ProtoMessage() {}
 
 func (x *Ready) ProtoReflect() protoreflect.Message {
-	mi := &file_host_proto_msgTypes[20]
+	mi := &file_host_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1442,7 +1494,7 @@ func (x *Ready) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ready.ProtoReflect.Descriptor instead.
 func (*Ready) Descriptor() ([]byte, []int) {
-	return file_host_proto_rawDescGZIP(), []int{20}
+	return file_host_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *Ready) GetProtocolVersion() uint32 {
@@ -1461,7 +1513,7 @@ type Error struct {
 
 func (x *Error) Reset() {
 	*x = Error{}
-	mi := &file_host_proto_msgTypes[21]
+	mi := &file_host_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1473,7 +1525,7 @@ func (x *Error) String() string {
 func (*Error) ProtoMessage() {}
 
 func (x *Error) ProtoReflect() protoreflect.Message {
-	mi := &file_host_proto_msgTypes[21]
+	mi := &file_host_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1486,7 +1538,7 @@ func (x *Error) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Error.ProtoReflect.Descriptor instead.
 func (*Error) Descriptor() ([]byte, []int) {
-	return file_host_proto_rawDescGZIP(), []int{21}
+	return file_host_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *Error) GetMessage() string {
@@ -1507,7 +1559,7 @@ type EditorState struct {
 
 func (x *EditorState) Reset() {
 	*x = EditorState{}
-	mi := &file_host_proto_msgTypes[22]
+	mi := &file_host_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1519,7 +1571,7 @@ func (x *EditorState) String() string {
 func (*EditorState) ProtoMessage() {}
 
 func (x *EditorState) ProtoReflect() protoreflect.Message {
-	mi := &file_host_proto_msgTypes[22]
+	mi := &file_host_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1532,7 +1584,7 @@ func (x *EditorState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EditorState.ProtoReflect.Descriptor instead.
 func (*EditorState) Descriptor() ([]byte, []int) {
-	return file_host_proto_rawDescGZIP(), []int{22}
+	return file_host_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *EditorState) GetOpen() bool {
@@ -1568,7 +1620,7 @@ type VideoFrame struct {
 
 func (x *VideoFrame) Reset() {
 	*x = VideoFrame{}
-	mi := &file_host_proto_msgTypes[23]
+	mi := &file_host_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1580,7 +1632,7 @@ func (x *VideoFrame) String() string {
 func (*VideoFrame) ProtoMessage() {}
 
 func (x *VideoFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_host_proto_msgTypes[23]
+	mi := &file_host_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1593,7 +1645,7 @@ func (x *VideoFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VideoFrame.ProtoReflect.Descriptor instead.
 func (*VideoFrame) Descriptor() ([]byte, []int) {
-	return file_host_proto_rawDescGZIP(), []int{23}
+	return file_host_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *VideoFrame) GetWidth() uint32 {
@@ -1674,7 +1726,7 @@ const file_host_proto_rawDesc = "" +
 	"parameters\x18\x01 \x03(\v2\x13.host.ParameterInfoR\n" +
 	"parameters\"@\n" +
 	"\fCommandBatch\x120\n" +
-	"\bcommands\x18\x01 \x03(\v2\x14.host.ControlCommandR\bcommands\"\xd7\x02\n" +
+	"\bcommands\x18\x01 \x03(\v2\x14.host.ControlCommandR\bcommands\"\x82\x03\n" +
 	"\x0eControlCommand\x12-\n" +
 	"\x06editor\x18\x01 \x01(\v2\x13.host.EditorCommandH\x00R\x06editor\x120\n" +
 	"\apointer\x18\x02 \x01(\v2\x14.host.PointerCommandH\x00R\apointer\x12-\n" +
@@ -1685,9 +1737,11 @@ const file_host_proto_rawDesc = "" +
 	"\n" +
 	"save_state\x18\x06 \x01(\v2\x0f.host.SaveStateH\x00R\tsaveState\x120\n" +
 	"\n" +
-	"load_state\x18\a \x01(\v2\x0f.host.LoadStateH\x00R\tloadStateB\t\n" +
+	"load_state\x18\a \x01(\v2\x0f.host.LoadStateH\x00R\tloadState\x12)\n" +
+	"\arepaint\x18\b \x01(\v2\r.host.RepaintH\x00R\arepaintB\t\n" +
 	"\acommand\"\v\n" +
-	"\tSaveState\"\x1f\n" +
+	"\tSaveState\"\t\n" +
+	"\aRepaint\"\x1f\n" +
 	"\tLoadState\x12\x12\n" +
 	"\x04data\x18\x01 \x01(\fR\x04data\"#\n" +
 	"\rEditorCommand\x12\x12\n" +
@@ -1757,7 +1811,7 @@ func file_host_proto_rawDescGZIP() []byte {
 }
 
 var file_host_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_host_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
+var file_host_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_host_proto_goTypes = []any{
 	(PointerKind)(0),       // 0: host.PointerKind
 	(*Block)(nil),          // 1: host.Block
@@ -1771,19 +1825,20 @@ var file_host_proto_goTypes = []any{
 	(*CommandBatch)(nil),   // 9: host.CommandBatch
 	(*ControlCommand)(nil), // 10: host.ControlCommand
 	(*SaveState)(nil),      // 11: host.SaveState
-	(*LoadState)(nil),      // 12: host.LoadState
-	(*EditorCommand)(nil),  // 13: host.EditorCommand
-	(*PointerCommand)(nil), // 14: host.PointerCommand
-	(*ScrollCommand)(nil),  // 15: host.ScrollCommand
-	(*KeyCommand)(nil),     // 16: host.KeyCommand
-	(*Quit)(nil),           // 17: host.Quit
-	(*Event)(nil),          // 18: host.Event
-	(*StateSaved)(nil),     // 19: host.StateSaved
-	(*StateLoaded)(nil),    // 20: host.StateLoaded
-	(*Ready)(nil),          // 21: host.Ready
-	(*Error)(nil),          // 22: host.Error
-	(*EditorState)(nil),    // 23: host.EditorState
-	(*VideoFrame)(nil),     // 24: host.VideoFrame
+	(*Repaint)(nil),        // 12: host.Repaint
+	(*LoadState)(nil),      // 13: host.LoadState
+	(*EditorCommand)(nil),  // 14: host.EditorCommand
+	(*PointerCommand)(nil), // 15: host.PointerCommand
+	(*ScrollCommand)(nil),  // 16: host.ScrollCommand
+	(*KeyCommand)(nil),     // 17: host.KeyCommand
+	(*Quit)(nil),           // 18: host.Quit
+	(*Event)(nil),          // 19: host.Event
+	(*StateSaved)(nil),     // 20: host.StateSaved
+	(*StateLoaded)(nil),    // 21: host.StateLoaded
+	(*Ready)(nil),          // 22: host.Ready
+	(*Error)(nil),          // 23: host.Error
+	(*EditorState)(nil),    // 24: host.EditorState
+	(*VideoFrame)(nil),     // 25: host.VideoFrame
 }
 var file_host_proto_depIdxs = []int32{
 	2,  // 0: host.Block.events:type_name -> host.AudioEvent
@@ -1792,26 +1847,27 @@ var file_host_proto_depIdxs = []int32{
 	5,  // 3: host.AudioEvent.param_value:type_name -> host.ParamValue
 	7,  // 4: host.ParameterList.parameters:type_name -> host.ParameterInfo
 	10, // 5: host.CommandBatch.commands:type_name -> host.ControlCommand
-	13, // 6: host.ControlCommand.editor:type_name -> host.EditorCommand
-	14, // 7: host.ControlCommand.pointer:type_name -> host.PointerCommand
-	15, // 8: host.ControlCommand.scroll:type_name -> host.ScrollCommand
-	16, // 9: host.ControlCommand.key:type_name -> host.KeyCommand
-	17, // 10: host.ControlCommand.quit:type_name -> host.Quit
+	14, // 6: host.ControlCommand.editor:type_name -> host.EditorCommand
+	15, // 7: host.ControlCommand.pointer:type_name -> host.PointerCommand
+	16, // 8: host.ControlCommand.scroll:type_name -> host.ScrollCommand
+	17, // 9: host.ControlCommand.key:type_name -> host.KeyCommand
+	18, // 10: host.ControlCommand.quit:type_name -> host.Quit
 	11, // 11: host.ControlCommand.save_state:type_name -> host.SaveState
-	12, // 12: host.ControlCommand.load_state:type_name -> host.LoadState
-	0,  // 13: host.PointerCommand.kind:type_name -> host.PointerKind
-	21, // 14: host.Event.ready:type_name -> host.Ready
-	22, // 15: host.Event.error:type_name -> host.Error
-	23, // 16: host.Event.editor:type_name -> host.EditorState
-	24, // 17: host.Event.video:type_name -> host.VideoFrame
-	8,  // 18: host.Event.parameters:type_name -> host.ParameterList
-	19, // 19: host.Event.state_saved:type_name -> host.StateSaved
-	20, // 20: host.Event.state_loaded:type_name -> host.StateLoaded
-	21, // [21:21] is the sub-list for method output_type
-	21, // [21:21] is the sub-list for method input_type
-	21, // [21:21] is the sub-list for extension type_name
-	21, // [21:21] is the sub-list for extension extendee
-	0,  // [0:21] is the sub-list for field type_name
+	13, // 12: host.ControlCommand.load_state:type_name -> host.LoadState
+	12, // 13: host.ControlCommand.repaint:type_name -> host.Repaint
+	0,  // 14: host.PointerCommand.kind:type_name -> host.PointerKind
+	22, // 15: host.Event.ready:type_name -> host.Ready
+	23, // 16: host.Event.error:type_name -> host.Error
+	24, // 17: host.Event.editor:type_name -> host.EditorState
+	25, // 18: host.Event.video:type_name -> host.VideoFrame
+	8,  // 19: host.Event.parameters:type_name -> host.ParameterList
+	20, // 20: host.Event.state_saved:type_name -> host.StateSaved
+	21, // 21: host.Event.state_loaded:type_name -> host.StateLoaded
+	22, // [22:22] is the sub-list for method output_type
+	22, // [22:22] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_host_proto_init() }
@@ -1832,8 +1888,9 @@ func file_host_proto_init() {
 		(*ControlCommand_Quit)(nil),
 		(*ControlCommand_SaveState)(nil),
 		(*ControlCommand_LoadState)(nil),
+		(*ControlCommand_Repaint)(nil),
 	}
-	file_host_proto_msgTypes[17].OneofWrappers = []any{
+	file_host_proto_msgTypes[18].OneofWrappers = []any{
 		(*Event_Ready)(nil),
 		(*Event_Error)(nil),
 		(*Event_Editor)(nil),
@@ -1848,7 +1905,7 @@ func file_host_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_host_proto_rawDesc), len(file_host_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   24,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

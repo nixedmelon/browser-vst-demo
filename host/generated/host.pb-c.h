@@ -26,6 +26,7 @@ typedef struct Host__ParameterList Host__ParameterList;
 typedef struct Host__CommandBatch Host__CommandBatch;
 typedef struct Host__ControlCommand Host__ControlCommand;
 typedef struct Host__SaveState Host__SaveState;
+typedef struct Host__Repaint Host__Repaint;
 typedef struct Host__LoadState Host__LoadState;
 typedef struct Host__EditorCommand Host__EditorCommand;
 typedef struct Host__PointerCommand Host__PointerCommand;
@@ -184,7 +185,8 @@ typedef enum {
   HOST__CONTROL_COMMAND__COMMAND_KEY = 4,
   HOST__CONTROL_COMMAND__COMMAND_QUIT = 5,
   HOST__CONTROL_COMMAND__COMMAND_SAVE_STATE = 6,
-  HOST__CONTROL_COMMAND__COMMAND_LOAD_STATE = 7
+  HOST__CONTROL_COMMAND__COMMAND_LOAD_STATE = 7,
+  HOST__CONTROL_COMMAND__COMMAND_REPAINT = 8
     PROTOBUF_C__FORCE_ENUM_TO_BE_INT_SIZE(HOST__CONTROL_COMMAND__COMMAND__CASE)
 } Host__ControlCommand__CommandCase;
 
@@ -198,6 +200,7 @@ struct  Host__ControlCommand
     Host__LoadState *load_state;
     Host__PointerCommand *pointer;
     Host__Quit *quit;
+    Host__Repaint *repaint;
     Host__SaveState *save_state;
     Host__ScrollCommand *scroll;
   };
@@ -213,6 +216,15 @@ struct  Host__SaveState
 };
 #define HOST__SAVE_STATE__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&host__save_state__descriptor) \
+ }
+
+
+struct  Host__Repaint
+{
+  ProtobufCMessage base;
+};
+#define HOST__REPAINT__INIT \
+ { PROTOBUF_C_MESSAGE_INIT (&host__repaint__descriptor) \
  }
 
 
@@ -587,6 +599,25 @@ Host__SaveState *
 void   host__save_state__free_unpacked
                      (Host__SaveState *message,
                       ProtobufCAllocator *allocator);
+/* Host__Repaint methods */
+void   host__repaint__init
+                     (Host__Repaint         *message);
+size_t host__repaint__get_packed_size
+                     (const Host__Repaint   *message);
+size_t host__repaint__pack
+                     (const Host__Repaint   *message,
+                      uint8_t             *out);
+size_t host__repaint__pack_to_buffer
+                     (const Host__Repaint   *message,
+                      ProtobufCBuffer     *buffer);
+Host__Repaint *
+       host__repaint__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data);
+void   host__repaint__free_unpacked
+                     (Host__Repaint *message,
+                      ProtobufCAllocator *allocator);
 /* Host__LoadState methods */
 void   host__load_state__init
                      (Host__LoadState         *message);
@@ -869,6 +900,9 @@ typedef void (*Host__ControlCommand_Closure)
 typedef void (*Host__SaveState_Closure)
                  (const Host__SaveState *message,
                   void *closure_data);
+typedef void (*Host__Repaint_Closure)
+                 (const Host__Repaint *message,
+                  void *closure_data);
 typedef void (*Host__LoadState_Closure)
                  (const Host__LoadState *message,
                   void *closure_data);
@@ -926,6 +960,7 @@ extern const ProtobufCMessageDescriptor host__parameter_list__descriptor;
 extern const ProtobufCMessageDescriptor host__command_batch__descriptor;
 extern const ProtobufCMessageDescriptor host__control_command__descriptor;
 extern const ProtobufCMessageDescriptor host__save_state__descriptor;
+extern const ProtobufCMessageDescriptor host__repaint__descriptor;
 extern const ProtobufCMessageDescriptor host__load_state__descriptor;
 extern const ProtobufCMessageDescriptor host__editor_command__descriptor;
 extern const ProtobufCMessageDescriptor host__pointer_command__descriptor;

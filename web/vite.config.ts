@@ -2,6 +2,8 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
+const gatewayTarget = process.env.VST_GATEWAY_URL ?? 'http://localhost:8080';
+
 export default defineConfig({
 	plugins: [sveltekit(), tailwindcss()],
 	server: {
@@ -9,7 +11,7 @@ export default defineConfig({
 		strictPort: true,
 		proxy: {
 			'/api': {
-				target: 'http://localhost:8080',
+				target: gatewayTarget,
 				ws: true
 			}
 		}

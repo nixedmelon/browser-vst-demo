@@ -22,16 +22,15 @@ import (
 )
 
 const (
-	socketWriteTimeout   = 15 * time.Second
-	sessionWarningWindow = 5 * time.Minute
-	sessionWarningOp     = "session_warning"
-	sessionCookieName    = "vst_session"
-	sessionCookieMaxAge  = 60 * 60
+	socketWriteTimeout  = 15 * time.Second
+	sessionWarningOp    = "session_warning"
+	sessionCookieName   = "vst_session"
+	sessionCookieMaxAge = 60 * 60
 )
 
 type sessionWarningMessage struct {
-	Op               string `json:"op"`
-	RemainingSeconds int    `json:"remaining_seconds"`
+	Op        string    `json:"op"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 type ServerOptions struct {
@@ -296,31 +295,21 @@ func (serverContext *ServerContext) deleteSnapshot(c *echo.Context) error {
 	return c.NoContent(http.StatusNoContent)
 }
 
-func (serverContext *ServerContext) scheduleSessionWarning(socket *websocket.Conn, sess *session.Session, writeMu *sync.Mutex) *time.Timer {
-	expiresAt, _, ok := serverContext.sessionManager.Limit(sess)
-	if !ok {
-		return nil
-	}
-	return time.AfterFunc(time.Until(expiresAt.Add(-sessionWarningWindow)), func() {
-		remaining := max(int(time.Until(expiresAt).Seconds()), 0)
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		_ = socket.SetWriteDeadline(time.Now().Add(socketWriteTimeout))
-		_ = socket.WriteJSON(sessionWarningMessage{
-			Op:               sessionWarningOp,
-			RemainingSeconds: remaining,
-		})
-	})
-}
-
 func (serverContext *ServerContext) pump(socket *websocket.Conn, connection *worker.Connection, stream net.Conn, sess *session.Session) {
 	browserDone := make(chan struct{}, 1)
 	workerDone := make(chan struct{}, 1)
 	writeMu := &sync.Mutex{}
 
-	if warningTimer := serverContext.scheduleSessionWarning(socket, sess, writeMu); warningTimer != nil {
-		defer warningTimer.Stop()
-	}
+	sess.SetWarningNotifier(func(expiresAt time.Time) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = socket.SetWriteDeadline(time.Now().Add(socketWriteTimeout))
+		_ = socket.WriteJSON(sessionWarningMessage{
+			Op:        sessionWarningOp,
+			ExpiresAt: expiresAt.UTC(),
+		})
+	})
+	defer sess.ClearWarningNotifier()
 
 	go serverContext.pumpBrowser(socket, connection, sess, browserDone, workerDone)
 	go serverContext.pumpEngine(socket, stream, browserDone, workerDone, writeMu)

@@ -1,19 +1,14 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import type { Session } from '$lib/session.svelte';
-	import { keysymForKey } from '$lib/input';
 
 	let { session, nodeId }: { session: Session; nodeId: string } = $props();
 
 	let canvas = $state<HTMLCanvasElement | null>(null);
-	let width = $state(913);
-	let height = $state(569);
 	let lastMove = 0;
 
 	onMount(() => {
 		const unregister = session.registerVideo(nodeId, (bitmap, frameWidth, frameHeight) => {
-			width = frameWidth;
-			height = frameHeight;
 			const element = canvas;
 			if (element) {
 				if (element.width !== frameWidth) element.width = frameWidth;
@@ -22,6 +17,14 @@
 			}
 			bitmap.close();
 		});
+
+		const editorOpen = session.nodes.find((node) => node.id === nodeId)?.editor === true;
+		if (editorOpen) {
+			session.repaint(nodeId);
+		} else {
+			session.setEditor(nodeId, true);
+		}
+
 		return unregister;
 	});
 
@@ -29,6 +32,7 @@
 		const element = canvas;
 		if (!element) return null;
 		const rect = element.getBoundingClientRect();
+		if (rect.width === 0 || rect.height === 0) return null;
 		return {
 			x: Math.round(((event.clientX - rect.left) / rect.width) * element.width),
 			y: Math.round(((event.clientY - rect.top) / rect.height) * element.height)
@@ -57,32 +61,24 @@
 	}
 </script>
 
-<canvas
-	bind:this={canvas}
-	class="w-full rounded border border-line bg-canvas"
-	style:aspect-ratio={`${width} / ${height}`}
-	tabindex="0"
-	onpointerdown={(event) => {
-		canvas?.focus();
-		canvas?.setPointerCapture(event.pointerId);
-		pointer(event, 'down');
-	}}
-	onpointerup={(event) => {
-		pointer(event, 'up');
-		canvas?.releasePointerCapture(event.pointerId);
-	}}
-	onpointermove={move}
-	onwheel={wheel}
-	onkeydown={(event) => {
-		const keysym = keysymForKey(event.key);
-		if (keysym === null) return;
-		event.preventDefault();
-		session.key(nodeId, keysym, true);
-	}}
-	onkeyup={(event) => {
-		const keysym = keysymForKey(event.key);
-		if (keysym === null) return;
-		event.preventDefault();
-		session.key(nodeId, keysym, false);
-	}}
-></canvas>
+<div class="flex h-full min-h-0 w-full items-center justify-center overflow-hidden">
+	<canvas
+		bind:this={canvas}
+		width="913"
+		height="569"
+		class="max-h-full max-w-full rounded border border-line bg-canvas"
+		tabindex="0"
+		oncontextmenu={(event) => event.preventDefault()}
+		onpointerdown={(event) => {
+			canvas?.focus();
+			canvas?.setPointerCapture(event.pointerId);
+			pointer(event, 'down');
+		}}
+		onpointerup={(event) => {
+			pointer(event, 'up');
+			canvas?.releasePointerCapture(event.pointerId);
+		}}
+		onpointermove={move}
+		onwheel={wheel}
+	></canvas>
+</div>

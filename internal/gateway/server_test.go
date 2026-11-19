@@ -23,6 +23,7 @@ type gatewayTestWorker struct {
 	ws *websocket.Conn
 
 	writeMu sync.Mutex
+	stateMu sync.Mutex
 
 	registered    chan struct{}
 	registeredOne sync.Once
@@ -34,7 +35,33 @@ type gatewayTestWorker struct {
 	closed        chan struct{}
 
 	snapshotData []byte
+	snapshotErr  string
 	restoreErr   string
+}
+
+func (worker *gatewayTestWorker) setSnapshot(data []byte, errMessage string) {
+	worker.stateMu.Lock()
+	worker.snapshotData = append([]byte(nil), data...)
+	worker.snapshotErr = errMessage
+	worker.stateMu.Unlock()
+}
+
+func (worker *gatewayTestWorker) snapshotResponse() ([]byte, string) {
+	worker.stateMu.Lock()
+	defer worker.stateMu.Unlock()
+	return append([]byte(nil), worker.snapshotData...), worker.snapshotErr
+}
+
+func (worker *gatewayTestWorker) setRestoreError(message string) {
+	worker.stateMu.Lock()
+	worker.restoreErr = message
+	worker.stateMu.Unlock()
+}
+
+func (worker *gatewayTestWorker) restoreError() string {
+	worker.stateMu.Lock()
+	defer worker.stateMu.Unlock()
+	return worker.restoreErr
 }
 
 func (worker *gatewayTestWorker) readLoop() {
@@ -67,10 +94,11 @@ func (worker *gatewayTestWorker) readLoop() {
 			worker.stopped <- message.Lease
 		case tunnel.OpSnapshot:
 			worker.snapshots <- message
-			worker.sendJSON(tunnel.Message{Op: tunnel.OpSnapshotDone, Lease: message.Lease, Data: worker.snapshotData})
+			data, snapshotErr := worker.snapshotResponse()
+			worker.sendJSON(tunnel.Message{Op: tunnel.OpSnapshotDone, Lease: message.Lease, Data: data, Error: snapshotErr})
 		case tunnel.OpRestore:
 			worker.restores <- message
-			worker.sendJSON(tunnel.Message{Op: tunnel.OpRestoreDone, Lease: message.Lease, Error: worker.restoreErr})
+			worker.sendJSON(tunnel.Message{Op: tunnel.OpRestoreDone, Lease: message.Lease, Error: worker.restoreError()})
 		case tunnel.OpEvict:
 			return
 		}
@@ -87,10 +115,10 @@ func (worker *gatewayTestWorker) sendJSON(message tunnel.Message) {
 func newGatewayTestServer(t *testing.T, workerToken string, origins []string) (*session.SessionManager, *snapshots.Manager, http.Handler, *httptest.Server, *worker.Pool, *gatewayTestWorker) {
 	t.Helper()
 
-	pool := worker.NewPool(worker.PoolOptions{Token: workerToken})
+	pool := worker.NewPool(nil, worker.PoolOptions{Token: workerToken})
 	snapshotManager := snapshots.New(snapshots.DefaultLimit)
 	snapshotService := snapshots.NewService(snapshotManager)
-	sessionManager := session.NewSessionManager(pool, snapshotService)
+	sessionManager := session.NewSessionManager(pool, session.SessionOptions{}, snapshotService)
 	handler := CreateServer(sessionManager, snapshotService, pool, ServerOptions{
 		AllowedOrigins: origins,
 	})
@@ -113,8 +141,8 @@ func newGatewayTestServer(t *testing.T, workerToken string, origins []string) (*
 		registered:   make(chan struct{}),
 		started:      make(chan string, 8),
 		stopped:      make(chan string, 8),
-		snapshots:    make(chan tunnel.Message, 8),
-		restores:     make(chan tunnel.Message, 8),
+		snapshots:    make(chan tunnel.Message, 32),
+		restores:     make(chan tunnel.Message, 32),
 		binary:       make(chan []byte, 8),
 		closed:       make(chan struct{}),
 		snapshotData: []byte(`{"op":"snapshot","version":1,"nodes":[{"id":"n1","plugin":"surge-xt"}],"edges":[]}`),
@@ -254,6 +282,7 @@ func TestSnapshotRoutes(t *testing.T) {
 	_, snapshotManager, handler, site, _, fake := newGatewayTestServer(t, "", nil)
 	id, token, clientID, _ := createTestSession(t, handler)
 	attachTestBrowser(t, site, id, token)
+	snapshotData, _ := fake.snapshotResponse()
 
 	if snapshots := listTestSnapshots(t, handler, id, token); len(snapshots) != 0 {
 		t.Fatalf("initial snapshots = %+v, want none", snapshots)
@@ -269,17 +298,10 @@ func TestSnapshotRoutes(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil {
 		t.Fatalf("decode snapshot: %v", err)
 	}
-	if created.ID == "" || created.Size != len(fake.snapshotData) {
+	if created.ID == "" || created.Size != len(snapshotData) {
 		t.Fatalf("snapshot info = %+v", created)
 	}
-	select {
-	case message := <-fake.snapshots:
-		if message.Lease == "" {
-			t.Fatal("snapshot request has no lease")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("worker did not receive the snapshot request")
-	}
+	expectSnapshotRequest(t, fake.snapshots)
 
 	if snapshots := listTestSnapshots(t, handler, id, token); len(snapshots) != 1 || snapshots[0].ID != created.ID {
 		t.Fatalf("snapshots = %+v, want %s", snapshots, created.ID)
@@ -300,25 +322,40 @@ func TestSnapshotRoutes(t *testing.T) {
 	if applied.ID != created.ID {
 		t.Fatalf("applied id = %q, want %q", applied.ID, created.ID)
 	}
-	select {
-	case message := <-fake.restores:
-		if string(message.Data) != string(fake.snapshotData) {
-			t.Fatalf("restore data = %q, want %q", message.Data, fake.snapshotData)
+	expectSnapshotRequest(t, fake.snapshots)
+	expectRestore(t, fake.restores, snapshotData)
+
+	afterApply := listTestSnapshots(t, handler, id, token)
+	if len(afterApply) != 2 {
+		t.Fatalf("snapshots after apply = %+v, want created plus preservation", afterApply)
+	}
+	var preserved snapshots.Info
+	for _, info := range afterApply {
+		if info.ID != created.ID {
+			preserved = info
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("worker did not receive the restore request")
+	}
+	if preserved.ID == "" {
+		t.Fatal("preservation snapshot was not stored")
+	}
+	preservedSnapshot, ok := snapshotManager.Get(preserved.ID)
+	if !ok || string(preservedSnapshot.Data) != string(snapshotData) {
+		t.Fatalf("preserved data = %q, want %q", preservedSnapshot.Data, snapshotData)
 	}
 
-	other, err := snapshotManager.Add("other-client", []byte(`{"op":"snapshot","version":1,"nodes":[],"edges":[]}`))
+	otherData := []byte(`{"op":"snapshot","version":1,"nodes":[],"edges":[]}`)
+	other, err := snapshotManager.Add("other-client", otherData)
 	if err != nil {
 		t.Fatalf("add other snapshot: %v", err)
 	}
 	response = httptest.NewRecorder()
 	request = httptest.NewRequest(http.MethodPost, "/api/sessions/"+id+"/snapshots/"+other.ID+"/apply?token="+url.QueryEscape(token), nil)
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("cross-client apply status = %d, want %d", response.Code, http.StatusNotFound)
+	if response.Code != http.StatusOK {
+		t.Fatalf("cross-client apply status = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
 	}
+	expectSnapshotRequest(t, fake.snapshots)
+	expectRestore(t, fake.restores, otherData)
 
 	response = httptest.NewRecorder()
 	request = httptest.NewRequest(http.MethodDelete, "/api/sessions/"+id+"/snapshots/"+other.ID+"?token="+url.QueryEscape(token), nil)
@@ -336,8 +373,37 @@ func TestSnapshotRoutes(t *testing.T) {
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("delete snapshot status = %d, want %d", response.Code, http.StatusNoContent)
 	}
-	if snapshots := snapshotManager.List(clientID); len(snapshots) != 0 {
-		t.Fatalf("snapshots after delete = %+v", snapshots)
+	for _, info := range snapshotManager.List(clientID) {
+		if info.ID == created.ID {
+			t.Fatal("deleted snapshot is still listed")
+		}
+	}
+	if snapshots := snapshotManager.List(clientID); len(snapshots) != 2 {
+		t.Fatalf("snapshots after delete = %+v, want two preservation snapshots", snapshots)
+	}
+}
+
+func expectSnapshotRequest(t *testing.T, requests <-chan tunnel.Message) {
+	t.Helper()
+	select {
+	case message := <-requests:
+		if message.Lease == "" {
+			t.Fatal("snapshot request has no lease")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not receive the snapshot request")
+	}
+}
+
+func expectRestore(t *testing.T, requests <-chan tunnel.Message, data []byte) {
+	t.Helper()
+	select {
+	case message := <-requests:
+		if string(message.Data) != string(data) {
+			t.Fatalf("restore data = %q, want %q", message.Data, data)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not receive the restore request")
 	}
 }
 
@@ -345,6 +411,7 @@ func TestCookieSnapshotRoutes(t *testing.T) {
 	_, snapshotManager, handler, site, _, fake := newGatewayTestServer(t, "", nil)
 	id, token, clientID, cookie := createTestSession(t, handler)
 	attachTestBrowser(t, site, id, token)
+	snapshotData, _ := fake.snapshotResponse()
 
 	authorize := func(request *http.Request) {
 		request.AddCookie(cookie)
@@ -365,6 +432,7 @@ func TestCookieSnapshotRoutes(t *testing.T) {
 	if created.ID == "" {
 		t.Fatal("snapshot id is empty")
 	}
+	expectSnapshotRequest(t, fake.snapshots)
 
 	request = httptest.NewRequest(http.MethodGet, "/api/sessions/current/snapshots", nil)
 	authorize(request)
@@ -390,14 +458,8 @@ func TestCookieSnapshotRoutes(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("cookie apply snapshot status = %d: %s", response.Code, response.Body)
 	}
-	select {
-	case message := <-fake.restores:
-		if string(message.Data) != string(fake.snapshotData) {
-			t.Fatalf("restore data = %q, want %q", message.Data, fake.snapshotData)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("worker did not receive the restore request")
-	}
+	expectSnapshotRequest(t, fake.snapshots)
+	expectRestore(t, fake.restores, snapshotData)
 
 	request = httptest.NewRequest(http.MethodDelete, "/api/sessions/current/snapshots/"+created.ID, nil)
 	authorize(request)
@@ -406,8 +468,12 @@ func TestCookieSnapshotRoutes(t *testing.T) {
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("cookie delete snapshot status = %d: %s", response.Code, response.Body)
 	}
-	if snapshots := snapshotManager.List(clientID); len(snapshots) != 0 {
-		t.Fatalf("snapshots after delete = %+v", snapshots)
+	list := snapshotManager.List(clientID)
+	if len(list) != 1 {
+		t.Fatalf("snapshots after delete = %+v, want one preservation snapshot", list)
+	}
+	if list[0].ID == created.ID {
+		t.Fatal("deleted snapshot is still listed")
 	}
 }
 
@@ -508,8 +574,8 @@ func TestCookieSessionAttach(t *testing.T) {
 }
 
 func TestWorkerTunnelRequiresTokenAndAllowedOrigin(t *testing.T) {
-	pool := worker.NewPool(worker.PoolOptions{Token: "secret"})
-	sessionManager := session.NewSessionManager(pool, nil)
+	pool := worker.NewPool(nil, worker.PoolOptions{Token: "secret"})
+	sessionManager := session.NewSessionManager(pool, session.SessionOptions{}, nil)
 	handler := CreateServer(sessionManager, nil, pool, ServerOptions{
 		AllowedOrigins: []string{"https://good.example"},
 	})
@@ -602,5 +668,85 @@ func TestWaitingSessionAcquiresReleasedWorker(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("waiting session did not acquire the released worker")
+	}
+}
+
+func TestApplySkipsPreservationForEmptyGraph(t *testing.T) {
+	_, snapshotManager, handler, site, _, fake := newGatewayTestServer(t, "", nil)
+	id, token, clientID, _ := createTestSession(t, handler)
+	attachTestBrowser(t, site, id, token)
+
+	empty := []byte(`{"op":"snapshot","version":1,"nodes":[],"edges":[]}`)
+	fake.setSnapshot(empty, "")
+	target, err := snapshotManager.Add("other-client", empty)
+	if err != nil {
+		t.Fatalf("add target snapshot: %v", err)
+	}
+
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/sessions/"+id+"/snapshots/"+target.ID+"/apply?token="+url.QueryEscape(token), nil)
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("apply snapshot status = %d: %s", response.Code, response.Body)
+	}
+
+	expectSnapshotRequest(t, fake.snapshots)
+	expectRestore(t, fake.restores, empty)
+	if snapshots := snapshotManager.List(clientID); len(snapshots) != 0 {
+		t.Fatalf("empty graph stored a preservation snapshot: %+v", snapshots)
+	}
+}
+
+func TestApplyAbortsWhenPreservationFails(t *testing.T) {
+	_, snapshotManager, handler, site, _, fake := newGatewayTestServer(t, "", nil)
+	id, token, clientID, _ := createTestSession(t, handler)
+	attachTestBrowser(t, site, id, token)
+
+	data := []byte(`{"op":"snapshot","version":1,"nodes":[{"id":"n1","plugin":"surge-xt"}],"edges":[]}`)
+	fake.setSnapshot(data, "snapshot failed")
+	target, err := snapshotManager.Add("other-client", data)
+	if err != nil {
+		t.Fatalf("add target snapshot: %v", err)
+	}
+
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/sessions/"+id+"/snapshots/"+target.ID+"/apply?token="+url.QueryEscape(token), nil)
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("apply with failed preservation status = %d, want %d: %s", response.Code, http.StatusConflict, response.Body)
+	}
+
+	expectSnapshotRequest(t, fake.snapshots)
+	select {
+	case message := <-fake.restores:
+		t.Fatalf("restore was sent despite failed preservation: %+v", message)
+	default:
+	}
+	if snapshots := snapshotManager.List(clientID); len(snapshots) != 0 {
+		t.Fatalf("failed preservation stored a snapshot: %+v", snapshots)
+	}
+}
+
+func TestApplyInvalidSnapshotDoesNotPreserve(t *testing.T) {
+	_, _, handler, site, _, fake := newGatewayTestServer(t, "", nil)
+	id, token, _, _ := createTestSession(t, handler)
+	attachTestBrowser(t, site, id, token)
+
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/sessions/"+id+"/snapshots/missing/apply?token="+url.QueryEscape(token), nil)
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("invalid snapshot apply status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+
+	select {
+	case message := <-fake.snapshots:
+		t.Fatalf("invalid snapshot triggered a snapshot request: %+v", message)
+	default:
+	}
+	select {
+	case message := <-fake.restores:
+		t.Fatalf("invalid snapshot triggered a restore request: %+v", message)
+	default:
 	}
 }

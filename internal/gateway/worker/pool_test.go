@@ -123,7 +123,7 @@ func dialFakeWorker(t *testing.T, serverURL, id string) *fakeWorker {
 
 func newPoolWithWorker(t *testing.T, controller InstanceController) (*Pool, *fakeWorker) {
 	t.Helper()
-	pool := NewPool(PoolOptions{InstanceController: controller})
+	pool := NewPool(controller, PoolOptions{})
 	serverURL := newPoolTestServer(t, pool)
 	worker := dialFakeWorker(t, serverURL, "worker-1")
 	return pool, worker
@@ -268,7 +268,7 @@ func readConn(t *testing.T, connection net.Conn) []byte {
 }
 
 func TestWorkerRegistrationReplacesDuplicateID(t *testing.T) {
-	pool := NewPool(PoolOptions{})
+	pool := NewPool(nil, PoolOptions{})
 	serverURL := newPoolTestServer(t, pool)
 	first := dialFakeWorker(t, serverURL, "duplicate")
 	dialFakeWorker(t, serverURL, "duplicate")
@@ -359,7 +359,7 @@ func TestAcquireTakeAndEndSessionReusesWorker(t *testing.T) {
 }
 
 func TestAcquireWaitsAndTimesOut(t *testing.T) {
-	pool := NewPool(PoolOptions{})
+	pool := NewPool(nil, PoolOptions{})
 	t.Cleanup(pool.Close)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -379,7 +379,7 @@ func TestAcquireWaitsAndTimesOut(t *testing.T) {
 
 func TestAcquireRequestsInstancesFromController(t *testing.T) {
 	controller := &fakeController{createSignal: make(chan int, 4)}
-	pool := NewPool(PoolOptions{InstanceController: controller})
+	pool := NewPool(controller, PoolOptions{})
 	t.Cleanup(pool.Close)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -452,7 +452,7 @@ func TestStaleEngineExitIsIgnored(t *testing.T) {
 }
 
 func TestPoolCanSkipIdleReaping(t *testing.T) {
-	pool := NewPool(PoolOptions{SkipIdleReaping: true})
+	pool := NewPool(nil, PoolOptions{SkipIdleReaping: true})
 	t.Cleanup(pool.Close)
 	if pool.reaperStop != nil {
 		t.Fatal("idle reaper was started")

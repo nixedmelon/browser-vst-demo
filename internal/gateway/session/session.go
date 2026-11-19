@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"net"
 	"sync"
 	"time"
@@ -17,14 +16,16 @@ import (
 )
 
 const (
-	initialSessionTimeout = 30 * time.Second
-	sessionIdleTimeout    = 10 * time.Minute
-	detachGrace           = 60 * time.Second
-	maxSessionDuration    = 60 * time.Minute
-	workerWaitTimeout     = 20 * time.Second
-	resumeWindow          = 10 * time.Minute
-	snapshotTimeout       = 30 * time.Second
-	restoreTimeout        = 3*time.Minute + 30*time.Second
+	sessionReservationTimeout  = 30 * time.Second
+	sessionIdleTimeout         = 10 * time.Minute
+	detachGrace                = 60 * time.Second
+	maxSessionDuration         = 60 * time.Minute
+	workerWaitTimeout          = 20 * time.Second
+	snapshotTimeout            = 30 * time.Second
+	restoreTimeout             = 3*time.Minute + 30*time.Second
+	sessionMaintenanceInterval = 10 * time.Second
+	sessionWarningWindow       = 5 * time.Minute
+	sessionIdleWarningWindow   = time.Minute
 )
 
 type sessionState string
@@ -53,18 +54,18 @@ type Session struct {
 	workerConnection *worker.Connection
 
 	expiresAt time.Time
-	snapshot  []byte
 
-	state        sessionState
-	deleted      bool
-	lastActivity time.Time
-	idleTimer    *time.Timer
-	initTimeout  *time.Timer
+	state          sessionState
+	deleted        bool
+	lastActivity   time.Time
+	attachDeadline time.Time
+	detachedAt     time.Time
 
-	detachTimer *time.Timer
-	expiryTimer *time.Timer
-	resumeTimer *time.Timer
-	mu          sync.Mutex
+	notifier        func(expiresAt time.Time)
+	capWarningSent  bool
+	idleWarningSent bool
+
+	mu sync.Mutex
 }
 
 type SessionOptions struct {
@@ -77,6 +78,12 @@ type SessionManager struct {
 	options         SessionOptions
 	mu              sync.Mutex
 	sessions        map[string]*Session
+
+	now     func() time.Time
+	started bool
+	stopped bool
+	stop    chan struct{}
+	done    chan struct{}
 }
 
 func NewSessionManager(pool *worker.Pool, options SessionOptions, snapshotService *snapshots.Service) *SessionManager {
@@ -84,13 +91,10 @@ func NewSessionManager(pool *worker.Pool, options SessionOptions, snapshotServic
 		snapshotService: snapshotService,
 		workerPool:      pool,
 		options:         options,
-		//initialTimeout:     initialSessionTimeout,
-		//idleTimeout:        sessionIdleTimeout,
-		//detachGrace:        detachGrace,
-		//maxSessionDuration: maxSessionDuration,
-		//workerWaitTimeout:  workerWaitTimeout,
-		//resumeWindow:       resumeWindow,
-		sessions: make(map[string]*Session),
+		sessions:        make(map[string]*Session),
+		now:             time.Now,
+		stop:            make(chan struct{}),
+		done:            make(chan struct{}),
 	}
 
 	if pool != nil {
@@ -102,6 +106,149 @@ func NewSessionManager(pool *worker.Pool, options SessionOptions, snapshotServic
 	}
 
 	return sessionManager
+}
+
+func (sessionManager *SessionManager) Start() {
+	sessionManager.mu.Lock()
+	defer sessionManager.mu.Unlock()
+	if sessionManager.started || sessionManager.stopped {
+		return
+	}
+	sessionManager.started = true
+	go sessionManager.maintain(sessionManager.now, sessionManager.stop, sessionManager.done)
+}
+
+func (sessionManager *SessionManager) maintain(
+	now func() time.Time,
+	stop <-chan struct{},
+	done chan<- struct{},
+) {
+	ticker := time.NewTicker(sessionMaintenanceInterval)
+	defer ticker.Stop()
+	defer close(done)
+	for {
+		select {
+		case <-ticker.C:
+			sessionManager.maintainOnce(now())
+		case <-stop:
+			return
+		}
+	}
+}
+
+type pendingWarning struct {
+	notify  func(expiresAt time.Time)
+	expires []time.Time
+}
+
+func (sessionManager *SessionManager) maintainOnce(now time.Time) {
+	var expired []*Session
+	var warnings []pendingWarning
+
+	for _, session := range sessionManager.snapshotSessions() {
+		session.mu.Lock()
+		if session.deleted || session.state == sessionStopping {
+			session.mu.Unlock()
+			continue
+		}
+		if session.expired(now) {
+			session.state = sessionStopping
+			session.mu.Unlock()
+			expired = append(expired, session)
+			continue
+		}
+		if session.state == sessionAttached && session.notifier != nil {
+			if expires := session.warningsLocked(now); len(expires) > 0 {
+				warnings = append(warnings, pendingWarning{
+					notify:  session.notifier,
+					expires: expires,
+				})
+			}
+		}
+		session.mu.Unlock()
+	}
+
+	for _, warning := range warnings {
+		go deliverWarnings(warning.notify, warning.expires)
+	}
+	for _, session := range expired {
+		sessionManager.Delete(session)
+	}
+}
+
+func (session *Session) expired(now time.Time) bool {
+	if !session.expiresAt.IsZero() && !now.Before(session.expiresAt) {
+		return true
+	}
+	switch session.state {
+	case sessionAttaching:
+		return !session.attachDeadline.IsZero() && !now.Before(session.attachDeadline)
+	case sessionAttached:
+		return !session.lastActivity.IsZero() && now.Sub(session.lastActivity) >= sessionIdleTimeout
+	case sessionDetached:
+		return !session.detachedAt.IsZero() && now.Sub(session.detachedAt) >= detachGrace
+	default:
+		return false
+	}
+}
+
+func (session *Session) warningsLocked(now time.Time) []time.Time {
+	var expires []time.Time
+
+	if !session.expiresAt.IsZero() && !session.capWarningSent &&
+		!now.Before(session.expiresAt.Add(-sessionWarningWindow)) && now.Before(session.expiresAt) {
+		session.capWarningSent = true
+		expires = append(expires, session.expiresAt)
+	}
+
+	if !session.lastActivity.IsZero() && !session.idleWarningSent {
+		idleDeadline := session.lastActivity.Add(sessionIdleTimeout)
+		if !now.Before(idleDeadline.Add(-sessionIdleWarningWindow)) && now.Before(idleDeadline) {
+			session.idleWarningSent = true
+			expires = append(expires, idleDeadline)
+		}
+	}
+
+	if len(expires) == 2 && expires[0].Before(expires[1]) {
+		expires[0], expires[1] = expires[1], expires[0]
+	}
+	return expires
+}
+
+func deliverWarnings(notify func(expiresAt time.Time), expires []time.Time) {
+	for _, deadline := range expires {
+		notify(deadline)
+	}
+}
+
+func (sessionManager *SessionManager) snapshotSessions() []*Session {
+	sessionManager.mu.Lock()
+	defer sessionManager.mu.Unlock()
+	sessions := make([]*Session, 0, len(sessionManager.sessions))
+	for _, session := range sessionManager.sessions {
+		sessions = append(sessions, session)
+	}
+	return sessions
+}
+
+func (session *Session) SetWarningNotifier(notify func(expiresAt time.Time)) {
+	if notify == nil {
+		return
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.deleted || session.state != sessionAttached {
+		return
+	}
+	session.notifier = notify
+	session.capWarningSent = false
+	session.idleWarningSent = false
+}
+
+func (session *Session) ClearWarningNotifier() {
+	session.mu.Lock()
+	session.notifier = nil
+	session.mu.Unlock()
 }
 
 func (sessionManager *SessionManager) Reserve() (*Session, error) {
@@ -137,32 +284,27 @@ func (sessionManager *SessionManager) CreateReservation(ctx context.Context) (*S
 		return nil, err
 	}
 
-	var expiresAt time.Time
+	now := sessionManager.now()
+	expiresAt := time.Time{}
 
-	expiresAt = time.Now().Add(maxSessionDuration)
+	if !sessionManager.options.SkipSessionExpiration {
+		expiresAt = now.Add(maxSessionDuration)
+	}
 
 	session := &Session{
-		clientId:  clientId,
-		ID:        id,
-		Token:     token,
-		workerID:  workerId,
-		state:     sessionAttaching,
-		expiresAt: expiresAt,
+		clientId:       clientId,
+		ID:             id,
+		Token:          token,
+		workerID:       workerId,
+		state:          sessionAttaching,
+		expiresAt:      expiresAt,
+		attachDeadline: now.Add(sessionReservationTimeout),
 	}
 
 	session.mu.Lock()
 	sessionManager.mu.Lock()
 	sessionManager.sessions[id] = session
 	sessionManager.mu.Unlock()
-
-	session.initTimeout = time.AfterFunc(initialSessionTimeout, func() {
-		sessionManager.Delete(session)
-	})
-	if !expiresAt.IsZero() {
-		session.expiryTimer = time.AfterFunc(time.Until(expiresAt), func() {
-			sessionManager.Delete(session)
-		})
-	}
 	session.mu.Unlock()
 
 	log.Printf("session %s created worker=%s duration=%s", id, workerId, time.Since(startedAt))
@@ -185,11 +327,6 @@ func (sessionManager *SessionManager) ConsumeReservation(ctx context.Context, se
 			session.mu.Unlock()
 			return nil, nil, ErrSessionMissing
 		}
-		if session.initTimeout != nil {
-			session.initTimeout.Stop()
-			session.initTimeout = nil
-		}
-
 		taken, stream, err := sessionManager.workerPool.Take(workerID, ctx)
 
 		if err != nil {
@@ -200,13 +337,14 @@ func (sessionManager *SessionManager) ConsumeReservation(ctx context.Context, se
 		}
 
 		session.state = sessionAttached
-		session.lastActivity = time.Now()
+		session.lastActivity = sessionManager.now()
+		session.attachDeadline = time.Time{}
+		session.detachedAt = time.Time{}
+		session.capWarningSent = false
+		session.idleWarningSent = false
 		session.workerConnection = taken
-		session.mu.Unlock()
 
-		if !sessionManager.options.SkipSessionExpiration {
-			sessionManager.initTimers(session)
-		}
+		session.mu.Unlock()
 
 		return taken, stream, nil
 	case sessionDetached:
@@ -217,27 +355,6 @@ func (sessionManager *SessionManager) ConsumeReservation(ctx context.Context, se
 		return nil, nil, ErrSessionStopping
 	}
 }
-func (sessionManager *SessionManager) initTimers(session *Session) {
-	session.mu.Lock()
-	defer session.mu.Unlock()
-
-	if session.idleTimer != nil {
-		session.idleTimer.Stop()
-	}
-
-	session.idleTimer = time.AfterFunc(sessionIdleTimeout, func() {
-		sessionManager.expireInactive(session)
-	})
-
-	session.expiresAt = time.Now().Add(maxSessionDuration)
-	if session.expiryTimer != nil {
-		session.expiryTimer.Stop()
-	}
-
-	session.expiryTimer = time.AfterFunc(time.Until(session.expiresAt), func() {
-		sessionManager.Delete(session)
-	})
-}
 
 func (sessionManager *SessionManager) Touch(session *Session) {
 	if session == nil {
@@ -245,10 +362,8 @@ func (sessionManager *SessionManager) Touch(session *Session) {
 	}
 	session.mu.Lock()
 	if session.state == sessionAttached {
-		session.lastActivity = time.Now()
-		if session.idleTimer != nil {
-			session.idleTimer.Reset(sessionIdleTimeout)
-		}
+		session.lastActivity = sessionManager.now()
+		session.idleWarningSent = false
 	}
 	session.mu.Unlock()
 }
@@ -265,150 +380,6 @@ func (sessionManager *SessionManager) Get(id string) (*Session, error) {
 
 	return session, nil
 }
-
-// Limit returns the session deadline and configured maximum. ok is false when
-// the session is unknown or has no cap.
-func (sessionManager *SessionManager) Limit(session *Session) (time.Time, time.Duration, bool) {
-	if session == nil {
-		return time.Time{}, 0, false
-	}
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	if session.expiresAt.IsZero() {
-		return time.Time{}, 0, false
-	}
-	return session.expiresAt, maxSessionDuration, true
-}
-
-func (sessionManager *SessionManager) expireInactive(session *Session) {
-	session.mu.Lock()
-	if session.state != sessionAttached {
-		session.mu.Unlock()
-		return
-	}
-	remaining := sessionIdleTimeout - time.Since(session.lastActivity)
-	if remaining > 0 {
-		session.idleTimer.Reset(remaining)
-		session.mu.Unlock()
-		return
-	}
-	session.state = sessionStopping
-	session.mu.Unlock()
-	sessionManager.Delete(session)
-}
-
-//func (sessionManager *SessionManager) expireSession(id string) {
-//	session, _ := sessionManager.Get(id)
-//	if session == nil {
-//		return
-//	}
-//
-//	session.mu.Lock()
-//	switch session.state {
-//	case "stopping", "suspending", "suspended", "resuming":
-//		session.mu.Unlock()
-//		return
-//	}
-//	connection, suspended := sessionManager.beginSuspendLocked(session)
-//	if !suspended {
-//		session.state = "stopping"
-//		session.mu.Unlock()
-//		sessionManager.Delete(id)
-//		return
-//	}
-//	session.mu.Unlock()
-//	log.Printf("session %s suspended with a %d-byte snapshot; resume window %s", id, len(session.snapshot), sessionManager.resumeWindow)
-//	sessionManager.finishSuspend(id, session, connection)
-//}
-
-// beginSuspendLocked snapshots are already stored; this stops using the current
-// lease but keeps the session record for a later resume. Caller holds session.mu.
-/*func (sessionManager *SessionManager) beginSuspendLocked(session *Session) (net.Conn, bool) {
-	if len(session.snapshot) == 0 || sessionManager.resumeWindow <= 0 {
-		return nil, false
-	}
-	session.state = "suspending"
-	connection := session.conn
-	session.conn = nil
-	session.expiresAt = time.Time{}
-	if session.detachTimer != nil {
-		session.detachTimer.Stop()
-		session.detachTimer = nil
-	}
-	if session.expiryTimer != nil {
-		session.expiryTimer.Stop()
-		session.expiryTimer = nil
-	}
-	id := session.ID
-	session.resumeTimer = time.AfterFunc(sessionManager.resumeWindow, func() {
-		sessionManager.Delete(id)
-	})
-	return connection, true
-}*/
-
-/*func (sessionManager *SessionManager) finishSuspend(id string, session *Session, connection net.Conn) {
-	if connection != nil {
-		_ = connection.Close()
-	}
-	_ = sessionManager.workerPool.Stop(context.Background(), id)
-
-	session.mu.Lock()
-	if session.state == "suspending" {
-		session.state = "suspended"
-	}
-	session.mu.Unlock()
-}*/
-
-// StoreSnapshot keeps the latest engine snapshot so a capped session can be
-// restored on a fresh worker.
-//func (sessionManager *SessionManager) StoreSnapshot(id string, payload []byte) {
-//	if len(payload) == 0 || len(payload) > maxSnapshotSize {
-//		return
-//	}
-//	session, exists := sessionManager.Get(id)
-//	if !exists {
-//		return
-//	}
-//	copyOfPayload := append([]byte(nil), payload...)
-//	session.mu.Lock()
-//	if session.state != "stopping" {
-//		session.snapshot = copyOfPayload
-//	}
-//	session.mu.Unlock()
-//}
-//
-//// LatestSnapshot returns the latest engine snapshot for debugging and export.
-//func (sessionManager *SessionManager) LatestSnapshot(id string) ([]byte, bool) {
-//	session, exists := sessionManager.Get(id)
-//	if !exists {
-//		return nil, false
-//	}
-//	session.mu.Lock()
-//	defer session.mu.Unlock()
-//	if len(session.snapshot) == 0 {
-//		return nil, false
-//	}
-//	return append([]byte(nil), session.snapshot...), true
-//}
-
-//func (sessionManager *SessionManager) armExpiryLocked(session *Session) {
-//	if sessionManager.maxSessionDuration <= 0 {
-//		session.expiresAt = time.Time{}
-//		if session.expiryTimer != nil {
-//			session.expiryTimer.Stop()
-//			session.expiryTimer = nil
-//		}
-//		return
-//	}
-//	session.expiresAt = time.Now().Add(sessionManager.maxSessionDuration)
-//	if session.expiryTimer != nil {
-//		session.expiryTimer.Stop()
-//	}
-//	id := session.ID
-//	session.expiryTimer = time.AfterFunc(time.Until(session.expiresAt), func() {
-//		sessionManager.expireSession(id)
-//	})
-//}
 
 func (sessionManager *SessionManager) resume(session *Session) (*worker.Connection, net.Conn, error) {
 	session.mu.Lock()
@@ -429,41 +400,17 @@ func (sessionManager *SessionManager) resume(session *Session) (*worker.Connecti
 	}
 
 	session.state = sessionAttached
-	session.lastActivity = time.Now()
+	session.lastActivity = sessionManager.now()
+	session.detachedAt = time.Time{}
+	session.attachDeadline = time.Time{}
+	session.capWarningSent = false
+	session.idleWarningSent = false
 	connection := session.workerConnection
-
-	if session.detachTimer != nil {
-		session.detachTimer.Stop()
-		session.detachTimer = nil
-	}
 
 	session.mu.Unlock()
 
-	if !sessionManager.options.SkipSessionExpiration {
-		sessionManager.initTimers(session)
-	}
-
 	return connection, stream, nil
 }
-
-//func writeRestore(connection net.Conn, snapshot []byte) error {
-//	var saved struct {
-//		Nodes json.RawMessage `json:"nodes"`
-//		Edges json.RawMessage `json:"edges"`
-//	}
-//	if err := json.Unmarshal(snapshot, &saved); err != nil {
-//		return err
-//	}
-//	payload, err := json.Marshal(struct {
-//		Op    string          `json:"op"`
-//		Nodes json.RawMessage `json:"nodes"`
-//		Edges json.RawMessage `json:"edges"`
-//	}{Op: "restore", Nodes: saved.Nodes, Edges: saved.Edges})
-//	if err != nil {
-//		return err
-//	}
-//	return proto.Write(connection, proto.JSON, payload)
-//}
 
 // Validate checks the high-entropy token issued when the session was created.
 func (sessionManager *SessionManager) Validate(id, token string) (*Session, error) {
@@ -527,10 +474,28 @@ func (sessionManager *SessionManager) ApplySnapshot(ctx context.Context, session
 		return snapshots.ErrConnection
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, restoreTimeout)
-	defer cancel()
+	// Load the target before preserving the current graph. Preserving can
+	// evict the oldest snapshot for this client, and the target may be one of
+	// them when applying a client-owned snapshot.
+	data, err := sessionManager.snapshotService.Load(snapshotID)
+	if err != nil {
+		return err
+	}
 
-	return sessionManager.snapshotService.Apply(ctx, clientID, snapshotID, connection)
+	snapshotCtx, snapshotCancel := context.WithTimeout(ctx, snapshotTimeout)
+	preserved, err := sessionManager.snapshotService.SaveBeforeRestore(snapshotCtx, clientID, connection)
+	snapshotCancel()
+	if err != nil {
+		return fmt.Errorf("snapshot current session before restore: %w", err)
+	}
+	if preserved != nil {
+		log.Printf("session %s preserved snapshot %s before restore", session.ID, preserved.ID)
+	}
+
+	restoreCtx, restoreCancel := context.WithTimeout(ctx, restoreTimeout)
+	defer restoreCancel()
+
+	return sessionManager.snapshotService.Restore(restoreCtx, data, connection)
 }
 
 // Detach releases the browser connection without destroying a remote engine.
@@ -550,15 +515,10 @@ func (sessionManager *SessionManager) Detach(session *Session) error {
 
 	session.state = sessionDetached
 	session.lastActivity = time.Time{}
-
-	if session.idleTimer != nil {
-		session.idleTimer.Stop()
-		session.idleTimer = nil
-	}
-
-	if session.detachTimer != nil {
-		session.detachTimer.Stop()
-	}
+	session.detachedAt = time.Time{}
+	session.notifier = nil
+	session.capWarningSent = false
+	session.idleWarningSent = false
 
 	session.mu.Unlock()
 
@@ -569,34 +529,18 @@ func (sessionManager *SessionManager) Detach(session *Session) error {
 	}
 
 	session.mu.Lock()
-	session.detachTimer = time.AfterFunc(detachGrace, func() {
-		sessionManager.expireDetached(session)
-	})
+	if session.state == sessionDetached {
+		session.detachedAt = sessionManager.now()
+	}
 	session.mu.Unlock()
 
 	return nil
 }
 
-func (sessionManager *SessionManager) expireDetached(session *Session) {
-	session.mu.Lock()
-	if session.state != sessionDetached {
-		session.mu.Unlock()
-		return
-	}
-	session.state = sessionStopping
-	session.mu.Unlock()
-	sessionManager.Delete(session)
-}
-
 func (sessionManager *SessionManager) handleWorkerRemoved(workerDetail worker.Detail) {
-
-	sessionManager.mu.Lock()
-	sessions := maps.Values(sessionManager.sessions)
-	sessionManager.mu.Unlock()
-
 	var targetSession *Session
 
-	for session := range sessions {
+	for _, session := range sessionManager.snapshotSessions() {
 		session.mu.Lock()
 		if session.workerID == workerDetail.ID {
 			targetSession = session
@@ -625,10 +569,6 @@ func (sessionManager *SessionManager) handleWorkerRemoved(workerDetail worker.De
 }
 
 func (sessionManager *SessionManager) Delete(session *Session) {
-	//session, _ := sessionManager.Get(id)
-	//if session == nil {
-	//	return
-	//}
 
 	session.mu.Lock()
 	if session.deleted {
@@ -638,27 +578,7 @@ func (sessionManager *SessionManager) Delete(session *Session) {
 	session.deleted = true
 	session.state = sessionStopping
 	session.workerID = ""
-
-	if session.initTimeout != nil {
-		session.initTimeout.Stop()
-		session.initTimeout = nil
-	}
-	if session.idleTimer != nil {
-		session.idleTimer.Stop()
-		session.idleTimer = nil
-	}
-	if session.detachTimer != nil {
-		session.detachTimer.Stop()
-		session.detachTimer = nil
-	}
-	if session.expiryTimer != nil {
-		session.expiryTimer.Stop()
-		session.expiryTimer = nil
-	}
-	if session.resumeTimer != nil {
-		session.resumeTimer.Stop()
-		session.resumeTimer = nil
-	}
+	session.notifier = nil
 
 	sessionManager.mu.Lock()
 	delete(sessionManager.sessions, session.ID)
@@ -673,12 +593,30 @@ func (sessionManager *SessionManager) Delete(session *Session) {
 
 func (sessionManager *SessionManager) Shutdown() {
 	sessionManager.mu.Lock()
-	sessions := maps.Values(sessionManager.sessions)
+	if sessionManager.stopped {
+		sessionManager.mu.Unlock()
+		return
+	}
+	sessionManager.stopped = true
+	started := sessionManager.started
+	stop := sessionManager.stop
+	done := sessionManager.done
+	sessions := make([]*Session, 0, len(sessionManager.sessions))
+	for _, session := range sessionManager.sessions {
+		sessions = append(sessions, session)
+	}
 	sessionManager.mu.Unlock()
-	for session := range sessions {
+
+	if started {
+		close(stop)
+		<-done
+	}
+	for _, session := range sessions {
 		sessionManager.Delete(session)
 	}
-	sessionManager.workerPool.Close()
+	if sessionManager.workerPool != nil {
+		sessionManager.workerPool.Close()
+	}
 }
 
 func randomID() string {

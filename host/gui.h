@@ -18,6 +18,7 @@ typedef struct gui_state {
     unsigned long jpeg_size;
     uint64_t last_hash;
     uint64_t last_frame_ms;
+    bool force_frame;
     void *compressor;
     unsigned long xembed_atom;
     unsigned long xembed_info_atom;
@@ -29,6 +30,7 @@ bool gui_window_create(gui_state_t *state, uint32_t width, uint32_t height, char
 void gui_window_destroy(gui_state_t *state);
 bool gui_set_bounds(gui_state_t *state, uint32_t width, uint32_t height);
 void gui_map_and_focus(gui_state_t *state);
+void gui_force_frame(gui_state_t *state);
 bool gui_frame(gui_state_t *state, uint8_t **jpeg, unsigned long *size, uint16_t *width, uint16_t *height, uint32_t *sequence);
 bool gui_pointer(gui_state_t *state, int x, int y, int button, int down);
 bool gui_scroll(gui_state_t *state, int x, int y, int delta);

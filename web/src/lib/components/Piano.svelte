@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Session } from '$lib/session.svelte';
 
-	let { session }: { session: Session } = $props();
+	let { session, target = '' }: { session: Session; target?: string } = $props();
 
 	const whiteKeys = [60, 62, 64, 65, 67, 69, 71, 72];
 	const blackKeys = [
@@ -16,28 +16,20 @@
 
 	async function press(key: number): Promise<void> {
 		if(!session.audioStarted) await session.startAudio();
-		if (!session.selected || active.includes(key)) return;
+		if (!target || active.includes(key)) return;
 		active = [...active, key];
-		session.noteOn(session.selected, key);
+		session.noteOn(target, key);
 	}
 
 	function release(key: number): void {
 		if (!active.includes(key)) return;
 		active = active.filter((candidate) => candidate !== key);
-		session.noteOff(session.selected, key);
+		session.noteOff(target, key);
 	}
 </script>
 
 <footer class="border-t border-line bg-surface px-4 py-2">
 	<div class="flex items-center gap-4">
-		<div class="w-28 text-xs text-muted">
-			{#if session.selected}
-				notes to {session.selected}
-			{:else}
-				select a node
-			{/if}
-		</div>
-
 		<div class="relative mx-auto flex h-20 w-full max-w-xl select-none">
 			{#each whiteKeys as key}
 				<button

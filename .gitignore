@@ -1,6 +1,4 @@
 /bin/
-/cmd/gateway/dist/*
-!/cmd/gateway/dist/.gitkeep
 /web/node_modules/
 /web/.svelte-kit/
 /web/build/
@@ -17,3 +15,15 @@
 /images/plugins/**/*.dll
 /images/plugins/**/*.exe
 /images/plugins/**/*.iso
+
+/deploy/aws/.terraform/
+/deploy/artifacts/*.tar
+/deploy/artifacts/runtime/*.tar
+
+/deploy/spot-test/.terraform/
+/deploy/spot-test/terraform.tfstate*
+/deploy/spot-test/run/
+/deploy/artifacts/spot-test/
+/mise.local.toml
+/deploy/aws/.lambda-sweeper/
+/deploy/aws/.lambda-sweeper.zip

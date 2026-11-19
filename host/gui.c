@@ -242,6 +242,11 @@ void gui_map_and_focus(gui_state_t *state) {
     XSync(display, False);
 }
 
+void gui_force_frame(gui_state_t *state) {
+    if (!state || !state->open) return;
+    state->force_frame = true;
+}
+
 bool gui_frame(gui_state_t *state, uint8_t **jpeg, unsigned long *size, uint16_t *width, uint16_t *height, uint32_t *sequence) {
     if (!state->open) return false;
     pump_events(state);
@@ -293,7 +298,7 @@ bool gui_frame(gui_state_t *state, uint8_t **jpeg, unsigned long *size, uint16_t
     int unchanged = hash == state->last_hash;
     state->last_hash = hash;
     XDestroyImage(image);
-    if (unchanged) return false;
+    if (unchanged && !state->force_frame) return false;
 
     unsigned char *buffer = (unsigned char *)state->jpeg;
     unsigned long buffer_size = state->jpeg_size;
@@ -301,6 +306,7 @@ bool gui_frame(gui_state_t *state, uint8_t **jpeg, unsigned long *size, uint16_t
                              (int)state->height, TJPF_RGB, &buffer, &buffer_size, TJSAMP_420, 70,
                              TJFLAG_FASTDCT);
     if (result != 0) return false;
+    state->force_frame = false;
 
     state->jpeg = (uint8_t *)buffer;
     state->jpeg_size = buffer_size;

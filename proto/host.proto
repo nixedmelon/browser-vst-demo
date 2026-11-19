@@ -69,10 +69,13 @@ message ControlCommand {
     Quit quit = 5;
     SaveState save_state = 6;
     LoadState load_state = 7;
+    Repaint repaint = 8;
   }
 }
 
 message SaveState {}
+
+message Repaint {}
 
 message LoadState {
   bytes data = 1;

@@ -1,21 +1,34 @@
-const sessionTokenKey = 'vst_session_token';
+export type StoredSession = {
+	id: string;
+	token: string;
+};
 
-export function loadSessionToken(): string {
+const sessionKey = 'vst_session';
+const legacyTokenKey = 'vst_session_token';
+
+export function loadStoredSession(): StoredSession | null {
 	try {
-		return localStorage.getItem(sessionTokenKey) ?? '';
+		const stored = localStorage.getItem(sessionKey);
+		if (!stored) return null;
+		const parsed = JSON.parse(stored) as Partial<StoredSession>;
+		if (typeof parsed.id !== 'string' || typeof parsed.token !== 'string') return null;
+		if (!parsed.id || !parsed.token) return null;
+		return { id: parsed.id, token: parsed.token };
 	} catch {
-		return '';
+		return null;
 	}
 }
 
-export function saveSessionToken(token: string): void {
+export function saveStoredSession(session: StoredSession): void {
 	try {
-		localStorage.setItem(sessionTokenKey, token);
+		localStorage.setItem(sessionKey, JSON.stringify(session));
+		localStorage.removeItem(legacyTokenKey);
 	} catch {}
 }
 
-export function clearSessionToken(): void {
+export function clearStoredSession(): void {
 	try {
-		localStorage.removeItem(sessionTokenKey);
+		localStorage.removeItem(sessionKey);
+		localStorage.removeItem(legacyTokenKey);
 	} catch {}
 }

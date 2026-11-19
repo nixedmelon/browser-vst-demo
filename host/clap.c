@@ -68,6 +68,8 @@ typedef struct clap_instance {
     clap_event_transport_t transport;
     bool gui_created;
     bool gui_shown;
+    plugin_gui_resize_fn resize_callback;
+    void *resize_data;
     const clap_plugin_timer_support_t *timer_ext;
     clap_timer_entry_t *timers;
     pthread_mutex_t timer_mutex;
@@ -125,10 +127,10 @@ static void host_gui_resize_hints_changed(const clap_host_t *host) {
 }
 
 static bool host_gui_request_resize(const clap_host_t *host, uint32_t width, uint32_t height) {
-    (void)host;
-    (void)width;
-    (void)height;
-    return false;
+    clap_instance_t *instance = instance_of(host);
+    if (!instance->resize_callback) return false;
+    instance->resize_callback(instance->resize_data, width, height);
+    return true;
 }
 
 static bool host_gui_request_show(const clap_host_t *host) {
@@ -720,6 +722,12 @@ static bool clap_gui_create(plugin_instance_t *base, unsigned long parent_window
     return true;
 }
 
+static void clap_set_gui_resize_callback(plugin_instance_t *base, plugin_gui_resize_fn callback, void *data) {
+    clap_instance_t *instance = (clap_instance_t *)base;
+    instance->resize_callback = callback;
+    instance->resize_data = data;
+}
+
 static void clap_gui_destroy(plugin_instance_t *base) {
     clap_instance_t *instance = (clap_instance_t *)base;
     if (!instance->gui_created) return;
@@ -947,6 +955,7 @@ static const plugin_format_t clap_plugin_format = {
     .has_audio_input = clap_has_audio_input,
     .gui_create = clap_gui_create,
     .gui_destroy = clap_gui_destroy,
+    .set_gui_resize_callback = clap_set_gui_resize_callback,
     .main_thread_tick = clap_main_thread_tick,
     .param_count = clap_param_count,
     .param_info = clap_param_info,

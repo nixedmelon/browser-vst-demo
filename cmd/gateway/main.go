@@ -64,6 +64,7 @@ func main() {
 	sessionManager := session.NewSessionManager(workerPool, session.SessionOptions{
 		SkipSessionExpiration: cfg.SkipSessionExpiration,
 	}, snapshotService)
+	sessionManager.Start()
 
 	server := gateway.CreateServer(sessionManager, snapshotService, workerPool, gateway.ServerOptions{
 		AllowedOrigins: cfg.AllowedOrigins,

@@ -427,6 +427,10 @@ static void handle_command_batch(Host__CommandBatch *batch, plugin_instance_t *i
         case HOST__CONTROL_COMMAND__COMMAND_KEY:
             gui_key(gui, command->key->keysym, command->key->down);
             break;
+        case HOST__CONTROL_COMMAND__COMMAND_REPAINT:
+            if (*gui_open && format->request_redraw) format->request_redraw(instance);
+            gui_force_frame(gui);
+            break;
         case HOST__CONTROL_COMMAND__COMMAND_QUIT:
             g_running = 0;
             break;

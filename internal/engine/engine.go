@@ -100,6 +100,13 @@ type errorMessage struct {
 	Message string `json:"message"`
 }
 
+type addedNodeMessage struct {
+	Op        string `json:"op"`
+	RequestID string `json:"request_id,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
 type snapshotNode struct {
 	ID         string `json:"id"`
 	Plugin     string `json:"plugin"`
@@ -268,7 +275,28 @@ func (e *Engine) sendError(message string) {
 }
 
 func (e *Engine) sendNode(node *Node) {
+	if !e.isCurrent(node) {
+		return
+	}
 	e.sendJSON(nodeMessage{Op: "node", nodeState: node.state()}, true)
+}
+
+func (e *Engine) sendAddedNode(requestID, id, message string) {
+	e.sendJSON(addedNodeMessage{Op: "added_node", RequestID: requestID, ID: id, Error: message}, true)
+}
+
+// isCurrent reports whether node is still part of the live graph. Retired
+// nodes can still produce events while their containers wind down; those
+// events must not resurrect them in the client.
+func (e *Engine) isCurrent(node *Node) bool {
+	if node == nil || node.isRemoved() {
+		return false
+	}
+	graph := e.graph.Load()
+	if graph == nil {
+		return false
+	}
+	return graph.ByID[node.ID] == node
 }
 
 func (e *Engine) sendState() {
@@ -299,7 +327,7 @@ func (e *Engine) handleNodeEvent(event nodeEvent) {
 	case "event":
 		e.handleHostEvent(event)
 	case "closed":
-		if event.node.isRemoved() || e.closing.Load() {
+		if !e.isCurrent(event.node) || e.closing.Load() {
 			return
 		}
 		cause := event.err
@@ -318,6 +346,9 @@ func finite(value float64) float64 {
 }
 
 func (e *Engine) handleHostEvent(event nodeEvent) {
+	if !e.isCurrent(event.node) {
+		return
+	}
 	switch payload := event.event.Event.(type) {
 	case *hostpb.Event_Video:
 		video := payload.Video
@@ -447,6 +478,8 @@ func (e *Engine) handleClient(message clientMessage) {
 		}})
 	case "editor":
 		e.editor(message.Node, message.Open)
+	case "repaint":
+		e.repaint(message.Node)
 	case "pointer":
 		e.pointer(message)
 	case "scroll":
@@ -524,61 +557,42 @@ func (e *Engine) snapshot(requestID string) {
 	}, true)
 }
 
-// restore rebuilds a graph from a snapshot on a fresh engine. Node containers
-// start sequentially; plugin state and parameters follow once each node is
-// ready.
+type restorePlanNode struct {
+	node  *Node
+	state []byte
+}
+
+type restorePlan struct {
+	graph *Graph
+	nodes []restorePlanNode
+}
+
+// restore replaces the live graph with a snapshot. The replacement graph is
+// validated and built first; only then are the old nodes retired. Restored
+// nodes receive fresh IDs, so cleanup of the old containers/workdirs cannot
+// collide with the new ones.
 func (e *Engine) restore(requestID string, version int, nodes []snapshotNode, edges []Edge) {
 	e.stateOpMu.Lock()
 	defer e.stateOpMu.Unlock()
 
-	if version != snapshotVersion {
-		e.sendJSON(restoreResultMessage{Op: "restore_result", RequestID: requestID, Error: fmt.Sprintf("unsupported snapshot version %d", version)}, true)
-		return
-	}
-
-	graph := e.graph.Load()
-	if graph == nil {
+	current := e.graph.Load()
+	if current == nil {
 		e.sendJSON(restoreResultMessage{Op: "restore_result", RequestID: requestID, Error: "engine graph is not ready"}, true)
 		return
 	}
-	if len(graph.Nodes) > 0 {
-		e.sendJSON(restoreResultMessage{Op: "restore_result", RequestID: requestID, Error: "engine already has nodes"}, true)
+
+	plan, err := e.planRestore(version, nodes, edges, current)
+	if err != nil {
+		e.sendJSON(restoreResultMessage{Op: "restore_result", RequestID: requestID, Error: err.Error()}, true)
 		return
 	}
 
-	for _, saved := range nodes {
-		plugin, exists := pluginByKey(e.Catalog, saved.Plugin)
-		if !exists {
-			e.sendJSON(restoreResultMessage{
-				Op:        "restore_result",
-				RequestID: requestID,
-				Error:     fmt.Sprintf("unknown plugin %q", saved.Plugin),
-			}, true)
-			return
-		}
-		node := &Node{
-			ID:        saved.ID,
-			PluginKey: saved.Plugin,
-			Name:      plugin.Name,
-			Kind:      plugin.Kind,
-			Status:    "starting",
-			plugin:    plugin,
-		}
+	retired := e.replaceGraphForRestore(plan)
+	e.cleanupRetiredNodes(retired)
+	e.sendState()
 
-		e.graphMu.Lock()
-		graph := e.graph.Load().clone()
-		err := graph.addNode(node)
-		if err == nil {
-			e.graph.Store(graph)
-		}
-		e.graphMu.Unlock()
-		if err != nil {
-			e.sendJSON(restoreResultMessage{Op: "restore_result", RequestID: requestID, Error: err.Error()}, true)
-			return
-		}
-		e.sendNode(node)
-		e.sendState()
-
+	for _, planned := range plan.nodes {
+		node := planned.node
 		e.startNode(node)
 		if !node.isReady() {
 			e.sendJSON(restoreResultMessage{
@@ -588,33 +602,134 @@ func (e *Engine) restore(requestID string, version int, nodes []snapshotNode, ed
 			}, true)
 			return
 		}
-		if len(saved.State) > 0 {
+		if len(planned.state) > 0 {
 			if _, err := e.requestState(node, &hostpb.ControlCommand{
-				Command: &hostpb.ControlCommand_LoadState{LoadState: &hostpb.LoadState{Data: saved.State}},
+				Command: &hostpb.ControlCommand_LoadState{LoadState: &hostpb.LoadState{Data: planned.state}},
 			}); err != nil {
 				log.Printf("session %s node %s (%s): state load failed: %v", e.ID, node.ID, node.Name, err)
 			}
 		}
 	}
 
-	e.graphMu.Lock()
-	graph = e.graph.Load().clone()
-	for _, edge := range edges {
-		if err := graph.connect(edge.From, edge.To); err != nil {
-			e.graphMu.Unlock()
-			e.sendJSON(restoreResultMessage{
-				Op:        "restore_result",
-				RequestID: requestID,
-				Error:     fmt.Sprintf("cannot restore edge %s -> %s: %v", edge.From, edge.To, err),
-			}, true)
-			return
-		}
-	}
-	e.graph.Store(graph)
-	e.graphMu.Unlock()
-
 	e.sendState()
 	e.sendJSON(restoreResultMessage{Op: "restore_result", RequestID: requestID, OK: true}, true)
+}
+
+func (e *Engine) planRestore(version int, nodes []snapshotNode, edges []Edge, current *Graph) (*restorePlan, error) {
+	if version != snapshotVersion {
+		return nil, fmt.Errorf("unsupported snapshot version %d", version)
+	}
+
+	plan := &restorePlan{graph: newGraph()}
+	idMap := make(map[string]string, len(nodes))
+	seen := make(map[string]struct{}, len(nodes))
+	reserved := make(map[string]struct{}, len(nodes)+len(current.Nodes))
+	for _, node := range current.Nodes {
+		reserved[node.ID] = struct{}{}
+	}
+
+	for _, saved := range nodes {
+		if saved.ID == "" {
+			return nil, errors.New("snapshot contains an empty node id")
+		}
+		if _, exists := seen[saved.ID]; exists {
+			return nil, fmt.Errorf("snapshot contains duplicate node id %q", saved.ID)
+		}
+		seen[saved.ID] = struct{}{}
+
+		plugin, exists := pluginByKey(e.Catalog, saved.Plugin)
+		if !exists {
+			return nil, fmt.Errorf("unknown plugin %q", saved.Plugin)
+		}
+
+		id := restoreNodeID()
+		for {
+			if _, exists := reserved[id]; !exists {
+				break
+			}
+			id = restoreNodeID()
+		}
+		reserved[id] = struct{}{}
+		idMap[saved.ID] = id
+
+		node := &Node{
+			ID:        id,
+			PluginKey: saved.Plugin,
+			Name:      plugin.Name,
+			Kind:      plugin.Kind,
+			Status:    "starting",
+			plugin:    plugin,
+		}
+		if err := plan.graph.addNode(node); err != nil {
+			return nil, err
+		}
+		plan.nodes = append(plan.nodes, restorePlanNode{node: node, state: saved.State})
+	}
+
+	for _, edge := range edges {
+		from, ok := idMap[edge.From]
+		if !ok {
+			return nil, fmt.Errorf("cannot restore edge %s -> %s: unknown node %q", edge.From, edge.To, edge.From)
+		}
+		to, ok := idMap[edge.To]
+		if !ok {
+			return nil, fmt.Errorf("cannot restore edge %s -> %s: unknown node %q", edge.From, edge.To, edge.To)
+		}
+		if err := plan.graph.connect(from, to); err != nil {
+			return nil, fmt.Errorf("cannot restore edge %s -> %s: %v", edge.From, edge.To, err)
+		}
+	}
+
+	return plan, nil
+}
+
+func (e *Engine) replaceGraphForRestore(plan *restorePlan) []*Node {
+	e.graphMu.Lock()
+	current := e.graph.Load()
+	e.graph.Store(plan.graph)
+	e.graphMu.Unlock()
+
+	if current == nil {
+		return nil
+	}
+
+	retired := append([]*Node(nil), current.Nodes...)
+	for _, node := range retired {
+		node.mu.Lock()
+		node.removed = true
+		connection := node.conn
+		node.conn = nil
+		node.mu.Unlock()
+		if connection != nil {
+			connection.close()
+		}
+	}
+
+	e.eventsMu.Lock()
+	for _, node := range retired {
+		delete(e.events, node.ID)
+	}
+	e.eventsMu.Unlock()
+
+	return retired
+}
+
+func (e *Engine) cleanupRetiredNodes(nodes []*Node) {
+	for _, node := range nodes {
+		id := node.ID
+		go func() {
+			stopContainer(containerName(e.ID, id))
+			os.RemoveAll(filepath.Join(e.WorkDir, sanitize(id)))
+		}()
+	}
+}
+
+func restoreNodeID() string {
+	var buffer [16]byte
+	if _, err := rand.Read(buffer[:]); err != nil {
+		return randomID()
+	}
+	return hex.EncodeToString(buffer[:])
 }
 
 func (n *Node) isReady() bool {
@@ -690,37 +805,59 @@ func (e *Engine) pointer(message clientMessage) {
 }
 
 func (e *Engine) addNode(message clientMessage) {
-	plugin, exists := pluginByKey(e.Catalog, message.Plugin)
-	if !exists {
-		e.sendError(fmt.Sprintf("unknown plugin %q", message.Plugin))
+	node, err := e.insertNode(message.Plugin)
+	if err != nil {
+		e.sendAddedNode(message.RequestID, "", err.Error())
 		return
 	}
-	id := message.ID
-	if id == "" {
-		id = randomID()
-	}
-	node := &Node{
-		ID:        id,
-		PluginKey: message.Plugin,
-		Name:      plugin.Name,
-		Kind:      plugin.Kind,
-		Status:    "starting",
-		plugin:    plugin,
-	}
-
-	e.graphMu.Lock()
-	graph := e.graph.Load().clone()
-	if err := graph.addNode(node); err != nil {
-		e.graphMu.Unlock()
-		e.sendError(err.Error())
-		return
-	}
-	e.graph.Store(graph)
-	e.graphMu.Unlock()
-
-	e.sendNode(node)
-	e.sendState()
+	e.sendAddedNode(message.RequestID, node.ID, "")
 	go e.startNode(node)
+}
+
+// insertNode lets the engine choose the node ID. The client never supplies one;
+// it receives the assigned ID in the add acknowledgment.
+func (e *Engine) insertNode(pluginKey string) (*Node, error) {
+	plugin, exists := pluginByKey(e.Catalog, pluginKey)
+	if !exists {
+		return nil, fmt.Errorf("unknown plugin %q", pluginKey)
+	}
+
+	for attempt := 0; attempt < 32; attempt++ {
+		node := &Node{
+			ID:        randomID(),
+			PluginKey: pluginKey,
+			Name:      plugin.Name,
+			Kind:      plugin.Kind,
+			Status:    "starting",
+			plugin:    plugin,
+		}
+
+		e.graphMu.Lock()
+		current := e.graph.Load()
+		if current == nil {
+			e.graphMu.Unlock()
+			return nil, errors.New("engine graph is not ready")
+		}
+		graph := current.clone()
+		err := graph.addNode(node)
+		if err == nil {
+			e.graph.Store(graph)
+		}
+		e.graphMu.Unlock()
+
+		if errors.Is(err, ErrNodeExists) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		e.sendNode(node)
+		e.sendState()
+		return node, nil
+	}
+
+	return nil, errors.New("cannot allocate a unique node id")
 }
 
 func (e *Engine) startNode(node *Node) {
@@ -735,7 +872,7 @@ func (e *Engine) startNode(node *Node) {
 		e.failNode(node, err)
 		return
 	}
-	if node.isRemoved() {
+	if !e.isCurrent(node) {
 		stopContainer(name)
 		return
 	}
@@ -755,7 +892,7 @@ func (e *Engine) startNode(node *Node) {
 		stopContainer(name)
 		return
 	}
-	if node.isRemoved() {
+	if !e.isCurrent(node) {
 		connection.close()
 		stopContainer(name)
 		return
@@ -768,6 +905,17 @@ func (e *Engine) startNode(node *Node) {
 	openEditor := node.EditorOpen
 	node.mu.Unlock()
 
+	if !e.isCurrent(node) {
+		node.mu.Lock()
+		if node.conn == connection {
+			node.conn = nil
+		}
+		node.mu.Unlock()
+		connection.close()
+		stopContainer(name)
+		return
+	}
+
 	log.Printf("session %s node %s (%s) ready in %s", e.ID, node.ID, node.Name, time.Since(startedAt))
 	e.sendNode(node)
 	e.sendState()
@@ -778,7 +926,7 @@ func (e *Engine) startNode(node *Node) {
 }
 
 func (e *Engine) failNode(node *Node, err error) {
-	if node.isRemoved() {
+	if !e.isCurrent(node) {
 		return
 	}
 	node.setStatus("error", err.Error())
@@ -791,7 +939,7 @@ func (e *Engine) failNode(node *Node, err error) {
 // ready. The raw error is usually just "broken pipe"; the container's own
 // stderr is far more useful, so keep the container until its logs are read.
 func (e *Engine) markNodeFailed(node *Node, cause error) {
-	if node.isRemoved() || e.closing.Load() {
+	if !e.isCurrent(node) || e.closing.Load() {
 		return
 	}
 	node.mu.Lock()
@@ -925,6 +1073,12 @@ func editorControl(open bool) *hostpb.ControlCommand {
 	return &hostpb.ControlCommand{Command: &hostpb.ControlCommand_Editor{
 		Editor: &hostpb.EditorCommand{Open: open},
 	}}
+}
+
+func (e *Engine) repaint(nodeID string) {
+	e.control(nodeID, &hostpb.ControlCommand{Command: &hostpb.ControlCommand_Repaint{
+		Repaint: &hostpb.Repaint{},
+	}})
 }
 
 func (e *Engine) control(nodeID string, command *hostpb.ControlCommand) {

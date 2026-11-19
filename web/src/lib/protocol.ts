@@ -59,6 +59,7 @@ export const ClientOp = {
 	NoteOn: 'note_on',
 	NoteOff: 'note_off',
 	Editor: 'editor',
+	Repaint: 'repaint',
 	Pointer: 'pointer',
 	Scroll: 'scroll',
 	Key: 'key'
@@ -67,13 +68,14 @@ export const ClientOp = {
 export type ClientMessage =
 	| { op: typeof ClientOp.Sync }
 	| { op: typeof ClientOp.Start }
-	| { op: typeof ClientOp.AddNode; id: string; plugin: string }
+	| { op: typeof ClientOp.AddNode; request_id: string; plugin: string }
 	| { op: typeof ClientOp.RemoveNode; id: string }
 	| { op: typeof ClientOp.Connect; from: string; to: string }
 	| { op: typeof ClientOp.Disconnect; from: string; to: string }
 	| { op: typeof ClientOp.NoteOn; node: string; key: number; velocity: number }
 	| { op: typeof ClientOp.NoteOff; node: string; key: number }
 	| { op: typeof ClientOp.Editor; node: string; open: boolean }
+	| { op: typeof ClientOp.Repaint; node: string }
 	| { op: typeof ClientOp.Pointer; node: string; x: number; y: number; button: number; kind: string }
 	| { op: typeof ClientOp.Scroll; node: string; x: number; y: number; delta: number }
 	| { op: typeof ClientOp.Key; node: string; keysym: number; down: boolean };
@@ -82,6 +84,7 @@ export const ServerOp = {
 	Catalog: 'catalog',
 	State: 'state',
 	Node: 'node',
+	AddedNode: 'added_node',
 	Levels: 'levels',
 	Parameters: 'parameters',
 	SessionWarning: 'session_warning',
@@ -92,9 +95,10 @@ export type ServerMessage =
 	| { op: typeof ServerOp.Catalog; plugins: Plugin[] }
 	| { op: typeof ServerOp.State; nodes: NodeState[]; edges: Edge[] | null }
 	| ({ op: typeof ServerOp.Node } & NodeState)
+	| { op: typeof ServerOp.AddedNode; request_id?: string; id?: string; error?: string }
 	| { op: typeof ServerOp.Levels; nodes: Record<string, number>; master: number }
 	| { op: typeof ServerOp.Parameters; node: string; parameters: Parameter[] }
-	| { op: typeof ServerOp.SessionWarning; remaining_seconds: number }
+	| { op: typeof ServerOp.SessionWarning; expires_at: string }
 	| { op: typeof ServerOp.Error; message: string };
 
 export const BinaryFrame = {
