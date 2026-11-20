@@ -1,0 +1,13 @@
+{
+	admin off
+	email {$ACME_EMAIL}
+}
+
+{$GATEWAY_DOMAIN} {
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
+}
