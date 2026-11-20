@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"sort"
 	"sync"
 	"time"
 	"vst-browser-demo/internal/gateway/worker"
@@ -13,26 +14,45 @@ import (
 )
 
 const (
-	instanceReconcileInterval = 5 * time.Second
-	instanceLaunchCooldown    = 10 * time.Second
-	instanceListInterval      = 30 * time.Second
-	instanceRenewInterval     = 60 * time.Second
-	instanceBootstrapTTL      = 15 * time.Minute
-	instanceLiveTTL           = 10 * time.Minute
-	instanceShutdownTTL       = 2 * time.Minute
-	instanceAPITimeout        = 30 * time.Second
-	maxWorkers                = 10
+	instanceReconcileInterval      = 5 * time.Second
+	instanceLaunchCooldown         = 10 * time.Second
+	instanceListInterval           = 30 * time.Second
+	instanceRenewInterval          = 60 * time.Second
+	instanceBootstrapTTL           = 15 * time.Minute
+	instanceLiveTTL                = 10 * time.Minute
+	instanceShutdownTTL            = 2 * time.Minute
+	instanceAPITimeout             = 30 * time.Second
+	instanceHibernateStartCooldown = 2 * time.Minute
+	maxWorkers                     = 10
+	defaultWarmMaxAge              = 7 * 24 * time.Hour
 )
 
+const (
+	instanceStateRunning     = "running"
+	instanceStateStarting    = "starting"
+	instanceStateHibernating = "hibernating"
+	instanceStateHibernated  = "hibernated"
+)
+
+type Options struct {
+	WarmPoolSize int
+	WarmMaxAge   time.Duration
+}
+
 type instanceRecord struct {
-	createdAt time.Time
-	renewedAt time.Time
-	expiresAt time.Time
+	createdAt    time.Time
+	renewedAt    time.Time
+	expiresAt    time.Time
+	state        string
+	startedAt    time.Time
+	hibernatedAt time.Time
 }
 
 type InstanceController struct {
-	provisioner provision.Provisioner
-	now         func() time.Time
+	provisioner  provision.Provisioner
+	now          func() time.Time
+	warmPoolSize int
+	warmMaxAge   time.Duration
 
 	mu          sync.Mutex
 	owned       map[string]*instanceRecord
@@ -50,16 +70,26 @@ type InstanceController struct {
 }
 
 func NewInstanceController(provisioner provision.Provisioner) *InstanceController {
+	return NewInstanceControllerWithOptions(provisioner, Options{})
+}
+
+func NewInstanceControllerWithOptions(provisioner provision.Provisioner, options Options) *InstanceController {
+	warmMaxAge := options.WarmMaxAge
+	if warmMaxAge <= 0 {
+		warmMaxAge = defaultWarmMaxAge
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &InstanceController{
-		provisioner: provisioner,
-		now:         time.Now,
-		owned:       make(map[string]*instanceRecord),
-		terminating: make(map[string]time.Time),
-		stop:        make(chan struct{}),
-		done:        make(chan struct{}),
-		ctx:         ctx,
-		cancel:      cancel,
+		provisioner:  provisioner,
+		now:          time.Now,
+		warmPoolSize: options.WarmPoolSize,
+		warmMaxAge:   warmMaxAge,
+		owned:        make(map[string]*instanceRecord),
+		terminating:  make(map[string]time.Time),
+		stop:         make(chan struct{}),
+		done:         make(chan struct{}),
+		ctx:          ctx,
+		cancel:       cancel,
 	}
 }
 
@@ -74,24 +104,135 @@ func (c *InstanceController) CreateInstance(count int) {
 		return
 	}
 	now := c.now()
-	if now.Sub(c.lastLaunch) < instanceLaunchCooldown {
+	running := c.runningCountLocked()
+	need := count - running
+	if need <= 0 {
 		c.mu.Unlock()
 		return
 	}
-	shortfall := count - len(c.owned) - c.launches
-	available := maxWorkers - len(c.owned) - c.launches
-	if shortfall > available {
-		shortfall = available
+
+	warmIDs := make([]string, 0, need)
+	if c.warmPoolSize > 0 {
+		for id, record := range c.owned {
+			if len(warmIDs) >= need || len(warmIDs) >= c.warmPoolSize {
+				break
+			}
+			if _, terminating := c.terminating[id]; terminating {
+				continue
+			}
+			if record.state != instanceStateHibernated {
+				continue
+			}
+			if !record.hibernatedAt.IsZero() &&
+				now.Sub(record.hibernatedAt) < instanceHibernateStartCooldown {
+				continue
+			}
+			record.state = instanceStateStarting
+			record.startedAt = now
+			warmIDs = append(warmIDs, id)
+		}
 	}
-	if shortfall <= 0 {
+
+	cold := need - len(warmIDs)
+	if cold > 0 {
+		available := maxWorkers - running - len(warmIDs)
+		if cold > available {
+			cold = available
+		}
+		if now.Sub(c.lastLaunch) < instanceLaunchCooldown {
+			cold = 0
+		}
+		if cold > 0 {
+			c.lastLaunch = now
+			c.launches += cold
+		}
+	}
+	c.mu.Unlock()
+
+	for _, id := range warmIDs {
+		go c.startWarm(id, now)
+	}
+	if cold > 0 {
+		go c.launchOne(now, cold)
+	}
+}
+
+func (c *InstanceController) startWarm(id string, now time.Time) {
+	ctx, cancel := context.WithTimeout(c.ctx, instanceAPITimeout)
+	defer cancel()
+
+	if err := c.provisioner.Start(ctx, []string{id}); err != nil {
+		c.mu.Lock()
+		if record := c.owned[id]; record != nil && record.state == instanceStateStarting {
+			record.state = instanceStateHibernated
+			record.startedAt = time.Time{}
+		}
+		c.mu.Unlock()
+		log.Printf("warm instance %s start failed: %v", id, err)
+		c.fallbackLaunch(now)
+		return
+	}
+
+	renewErr := c.provisioner.Renew(ctx, []string{id}, now.Add(instanceLiveTTL))
+	c.mu.Lock()
+	if record := c.owned[id]; record != nil {
+		record.state = instanceStateRunning
+		record.startedAt = time.Time{}
+		record.expiresAt = now.Add(instanceLiveTTL)
+	}
+	c.mu.Unlock()
+	if renewErr != nil {
+		log.Printf("warm instance %s deadline renewal failed: %v", id, renewErr)
+	}
+}
+
+func (c *InstanceController) fallbackLaunch(now time.Time) {
+	c.mu.Lock()
+	if c.stopped || now.Sub(c.lastLaunch) < instanceLaunchCooldown ||
+		c.runningCountLocked() >= maxWorkers {
 		c.mu.Unlock()
 		return
 	}
 	c.lastLaunch = now
-	c.launches += shortfall
+	c.launches++
 	c.mu.Unlock()
 
-	go c.launchOne(now, shortfall)
+	go c.launchOne(now, 1)
+}
+
+func (c *InstanceController) runningCountLocked() int {
+	count := c.launches
+	for _, record := range c.owned {
+		switch record.state {
+		case "", instanceStateRunning, instanceStateStarting:
+			count++
+		}
+	}
+	return count
+}
+
+func (c *InstanceController) warmCountLocked() int {
+	count := 0
+	for id, record := range c.owned {
+		if _, terminating := c.terminating[id]; terminating {
+			continue
+		}
+		if record.state == instanceStateHibernated || record.state == instanceStateHibernating {
+			count++
+		}
+	}
+	return count
+}
+
+func stateFromInstance(state string) string {
+	switch state {
+	case "stopped":
+		return instanceStateHibernated
+	case "stopping":
+		return instanceStateHibernating
+	default:
+		return instanceStateRunning
+	}
 }
 
 func (c *InstanceController) launchOne(now time.Time, count int) {
@@ -133,6 +274,7 @@ func (c *InstanceController) launchOne(now time.Time, count int) {
 			createdAt: createdAt,
 			renewedAt: now,
 			expiresAt: expiresAt,
+			state:     stateFromInstance(instance.State),
 		}
 	}
 	c.mu.Unlock()
@@ -144,6 +286,56 @@ func (c *InstanceController) RemoveInstance(info worker.Detail) {
 		return
 	}
 	c.terminate([]string{info.Instance}, "worker removed")
+}
+
+func (c *InstanceController) HibernateInstance(info worker.Detail) bool {
+	if info.Instance == "" || c.provisioner == nil || c.warmPoolSize <= 0 {
+		return false
+	}
+
+	c.mu.Lock()
+	record := c.owned[info.Instance]
+	if _, terminating := c.terminating[info.Instance]; terminating ||
+		record == nil || record.state == instanceStateHibernated ||
+		record.state == instanceStateHibernating {
+		c.mu.Unlock()
+		return false
+	}
+	if c.warmCountLocked() >= c.warmPoolSize {
+		c.mu.Unlock()
+		return false
+	}
+	record.state = instanceStateHibernating
+	c.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), instanceAPITimeout)
+	defer cancel()
+	if err := c.provisioner.Hibernate(ctx, []string{info.Instance}); err != nil {
+		c.mu.Lock()
+		if record.state == instanceStateHibernating {
+			record.state = instanceStateRunning
+		}
+		c.mu.Unlock()
+		log.Printf("instance hibernation failed for %s: %v", info.Instance, err)
+		return false
+	}
+
+	now := c.now()
+	expiresAt := now.Add(c.warmMaxAge)
+	c.mu.Lock()
+	record.state = instanceStateHibernated
+	record.hibernatedAt = now
+	record.startedAt = time.Time{}
+	record.expiresAt = expiresAt
+	c.mu.Unlock()
+
+	renewCtx, renewCancel := context.WithTimeout(context.Background(), instanceAPITimeout)
+	defer renewCancel()
+	if err := c.provisioner.Renew(renewCtx, []string{info.Instance}, expiresAt); err != nil {
+		log.Printf("warm instance %s expiry update failed: %v", info.Instance, err)
+	}
+	log.Printf("instance %s hibernated for warm pool", info.Instance)
+	return true
 }
 
 func (c *InstanceController) Start() {
@@ -191,6 +383,44 @@ func (c *InstanceController) maintainOnce(now time.Time) {
 	if listDue {
 		c.list(now)
 	}
+
+	type warmEntry struct {
+		id           string
+		hibernatedAt time.Time
+	}
+
+	c.mu.Lock()
+	expired := make([]string, 0)
+	warm := make([]warmEntry, 0)
+	for id, record := range c.owned {
+		if _, terminating := c.terminating[id]; terminating {
+			continue
+		}
+		if record.state != instanceStateHibernated {
+			continue
+		}
+		if record.hibernatedAt.IsZero() {
+			record.hibernatedAt = now
+			continue
+		}
+		if c.warmPoolSize <= 0 || now.Sub(record.hibernatedAt) >= c.warmMaxAge {
+			expired = append(expired, id)
+			continue
+		}
+		warm = append(warm, warmEntry{id: id, hibernatedAt: record.hibernatedAt})
+	}
+	if c.warmPoolSize > 0 && len(warm) > c.warmPoolSize {
+		sort.Slice(warm, func(left, right int) bool {
+			return warm[left].hibernatedAt.Before(warm[right].hibernatedAt)
+		})
+		for _, entry := range warm[:len(warm)-c.warmPoolSize] {
+			expired = append(expired, entry.id)
+		}
+	}
+	c.mu.Unlock()
+	if len(expired) > 0 {
+		c.terminate(expired, "warm pool expired")
+	}
 }
 
 func (c *InstanceController) renewOwned(now time.Time) {
@@ -200,6 +430,9 @@ func (c *InstanceController) renewOwned(now time.Time) {
 	ids := make([]string, 0, len(c.owned))
 	for id, record := range c.owned {
 		if _, terminating := c.terminating[id]; terminating {
+			continue
+		}
+		if record.state == instanceStateHibernated || record.state == instanceStateHibernating {
 			continue
 		}
 		if deadline.After(record.expiresAt) {
@@ -252,7 +485,10 @@ func (c *InstanceController) Shutdown(ctx context.Context) {
 
 	c.mu.Lock()
 	ids := make([]string, 0, len(c.owned))
-	for id := range c.owned {
+	for id, record := range c.owned {
+		if record.state == instanceStateHibernated || record.state == instanceStateHibernating {
+			continue
+		}
 		ids = append(ids, id)
 	}
 	c.mu.Unlock()
@@ -329,18 +565,33 @@ func (c *InstanceController) list(now time.Time) {
 		if instance.ID == "" {
 			continue
 		}
-		if _, ok := c.owned[instance.ID]; ok {
+		state := stateFromInstance(instance.State)
+		if record := c.owned[instance.ID]; record != nil {
+			if record.state != instanceStateStarting {
+				record.state = state
+			}
+			if state == instanceStateHibernated && record.hibernatedAt.IsZero() {
+				record.hibernatedAt = now
+			}
+			if !instance.ExpiresAt.IsZero() {
+				record.expiresAt = instance.ExpiresAt
+			}
 			continue
 		}
 		createdAt := instance.CreatedAt
 		if createdAt.IsZero() {
 			createdAt = now
 		}
-		c.owned[instance.ID] = &instanceRecord{
+		record := &instanceRecord{
 			createdAt: createdAt,
 			renewedAt: now,
 			expiresAt: instance.ExpiresAt,
+			state:     state,
 		}
+		if state == instanceStateHibernated {
+			record.hibernatedAt = now
+		}
+		c.owned[instance.ID] = record
 	}
 }
 

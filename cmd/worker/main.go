@@ -25,10 +25,11 @@ import (
 type workerMessage = tunnel.Message
 
 const (
-	workerWriteTimeout = 15 * time.Second
-	workerReadTimeout  = 45 * time.Second
-	snapshotTimeout    = 60 * time.Second
-	restoreTimeout     = 3 * time.Minute
+	workerWriteTimeout        = 15 * time.Second
+	workerReadTimeout         = 45 * time.Second
+	snapshotTimeout           = 60 * time.Second
+	restoreTimeout            = 3 * time.Minute
+	hibernationReconnectDelay = 10 * time.Second
 )
 
 type worker struct {
@@ -45,6 +46,7 @@ type worker struct {
 	session       string
 	lease         string
 	evicting      atomic.Bool
+	hibernating   atomic.Bool
 
 	stateMu  sync.Mutex
 	stateSeq atomic.Uint64
@@ -120,8 +122,14 @@ func main() {
 			log.Printf("worker %s evicted by gateway", worker.id)
 			return
 		}
-		log.Printf("worker %s disconnected from gateway; reconnecting", worker.id)
-		time.Sleep(2 * time.Second)
+		if worker.hibernating.Load() {
+			worker.hibernating.Store(false)
+			log.Printf("worker %s hibernating; reconnecting after resume", worker.id)
+			time.Sleep(hibernationReconnectDelay)
+		} else {
+			log.Printf("worker %s disconnected from gateway; reconnecting", worker.id)
+			time.Sleep(2 * time.Second)
+		}
 	}
 }
 
@@ -173,6 +181,9 @@ func (w *worker) readLoop(enginePath string) {
 			go w.restoreEngine(message.Lease, message.Data)
 		case tunnel.OpEvict:
 			w.evicting.Store(true)
+			return
+		case tunnel.OpHibernate:
+			w.hibernating.Store(true)
 			return
 		case tunnel.OpError:
 			log.Printf("gateway error: %s", message.Error)

@@ -38,6 +38,8 @@ type LaunchRequest struct {
 // owns the calls; workers never call it.
 type Provisioner interface {
 	Launch(ctx context.Context, request LaunchRequest) ([]Instance, error)
+	Start(ctx context.Context, instanceIDs []string) error
+	Hibernate(ctx context.Context, instanceIDs []string) error
 	Terminate(ctx context.Context, instanceIDs []string) error
 	Renew(ctx context.Context, instanceIDs []string, until time.Time) error
 	List(ctx context.Context) ([]Instance, error)

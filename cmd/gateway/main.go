@@ -3,12 +3,12 @@ package main
 import (
 	"context"
 	"log"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 	"vst-browser-demo/internal/config"
+	"vst-browser-demo/internal/gateway/admission"
 	"vst-browser-demo/internal/gateway/instance"
 	"vst-browser-demo/internal/gateway/session"
 	"vst-browser-demo/internal/gateway/snapshots"
@@ -44,9 +44,12 @@ func main() {
 	var controller *instance.InstanceController
 
 	if instanceProvisioner != nil {
-		controller = instance.NewInstanceController(instanceProvisioner)
+		controller = instance.NewInstanceControllerWithOptions(instanceProvisioner, instance.Options{
+			WarmPoolSize: cfg.WarmPoolSize,
+			WarmMaxAge:   cfg.WarmMaxAge,
+		})
 		controller.Start()
-		log.Printf("instance provisioner enabled (owner=%s)", instanceOwner)
+		log.Printf("instance provisioner enabled (owner=%s, warm_pool=%d)", instanceOwner, cfg.WarmPoolSize)
 	}
 
 	var workerController worker.InstanceController
@@ -61,13 +64,23 @@ func main() {
 
 	snapshotService := snapshots.NewService(snapshots.New(snapshots.DefaultLimit))
 
+	limiter := admission.New(admission.Options{
+		MaxActiveSessions: cfg.MaxActiveSessions,
+		MaxSessionsPerIP:  cfg.MaxSessionsPerIP,
+		CreateInterval:    cfg.SessionCreateInterval,
+		CreateBurst:       cfg.SessionCreateBurst,
+	})
+
 	sessionManager := session.NewSessionManager(workerPool, session.SessionOptions{
 		SkipSessionExpiration: cfg.SkipSessionExpiration,
+		OnDelete:              limiter.Release,
 	}, snapshotService)
 	sessionManager.Start()
 
 	server := gateway.CreateServer(sessionManager, snapshotService, workerPool, gateway.ServerOptions{
 		AllowedOrigins: cfg.AllowedOrigins,
+		Admission:      limiter,
+		TrustedProxies: cfg.TrustedProxies,
 	})
 
 	stop := make(chan os.Signal, 1)
@@ -84,10 +97,6 @@ func main() {
 		os.Exit(0)
 	}()
 
-	if cfg.TLS.CertFile != "" {
-		log.Printf("listening on %s (TLS)", cfg.Addr)
-		log.Fatal((&http.Server{Addr: cfg.Addr, Handler: server}).ListenAndServeTLS(cfg.TLS.CertFile, cfg.TLS.KeyFile))
-	}
 	log.Printf("listening on %s", cfg.Addr)
 	log.Fatal(server.Start(cfg.Addr))
 }

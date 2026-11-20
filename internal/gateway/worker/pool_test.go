@@ -29,6 +29,7 @@ type fakeWorker struct {
 	stopped       chan string
 	snapshots     chan workerMessage
 	restores      chan workerMessage
+	hibernated    chan workerMessage
 	binary        chan []byte
 	closed        chan struct{}
 	failStart     atomic.Bool
@@ -40,11 +41,14 @@ type fakeWorker struct {
 type fakeController struct {
 	mu sync.Mutex
 
-	demands []int
-	removed []Detail
+	demands      []int
+	removed      []Detail
+	hibernations []Detail
 
-	createSignal chan int
-	removeSignal chan Detail
+	hibernate       bool
+	createSignal    chan int
+	removeSignal    chan Detail
+	hibernateSignal chan Detail
 }
 
 func (controller *fakeController) CreateInstance(count int) {
@@ -69,6 +73,23 @@ func (controller *fakeController) RemoveInstance(detail Detail) {
 		default:
 		}
 	}
+}
+
+func (controller *fakeController) HibernateInstance(detail Detail) bool {
+	controller.mu.Lock()
+	controller.hibernations = append(controller.hibernations, detail)
+	accepted := controller.hibernate
+	controller.mu.Unlock()
+	if !accepted {
+		return false
+	}
+	if controller.hibernateSignal != nil {
+		select {
+		case controller.hibernateSignal <- detail:
+		default:
+		}
+	}
+	return true
 }
 
 func newPoolTestServer(t *testing.T, pool *Pool) string {
@@ -101,6 +122,7 @@ func dialFakeWorker(t *testing.T, serverURL, id string) *fakeWorker {
 		stopped:      make(chan string, 8),
 		snapshots:    make(chan workerMessage, 8),
 		restores:     make(chan workerMessage, 8),
+		hibernated:   make(chan workerMessage, 8),
 		binary:       make(chan []byte, 8),
 		closed:       make(chan struct{}),
 		snapshotData: []byte(`{"op":"snapshot","version":1,"nodes":[],"edges":[]}`),
@@ -168,6 +190,9 @@ func (worker *fakeWorker) readLoop() {
 			worker.restores <- message
 			worker.sendJSON(workerMessage{Op: tunnel.OpRestoreDone, Lease: message.Lease, Error: worker.restoreErr})
 		case tunnel.OpEvict:
+			return
+		case tunnel.OpHibernate:
+			worker.hibernated <- message
 			return
 		}
 	}
@@ -535,6 +560,45 @@ func TestReapIdleInvokesRemovalHooks(t *testing.T) {
 		t.Fatal("controller was not asked to remove the instance")
 	}
 	waitClosed(t, worker.closed, "idle worker")
+}
+
+func TestReapIdleHibernatesReadyWorker(t *testing.T) {
+	controller := &fakeController{
+		hibernate:       true,
+		hibernateSignal: make(chan Detail, 1),
+		removeSignal:    make(chan Detail, 1),
+	}
+	pool, worker := newPoolWithWorker(t, controller)
+	expireWorker(t, pool, "worker-1")
+
+	if evicted := pool.reapIdle(); evicted != 1 {
+		t.Fatalf("evicted = %d, want 1", evicted)
+	}
+
+	select {
+	case detail := <-controller.hibernateSignal:
+		if detail.ID != "worker-1" || detail.Instance != "instance-worker-1" {
+			t.Fatalf("hibernation detail = %+v", detail)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("controller was not asked to hibernate the instance")
+	}
+	select {
+	case message := <-worker.hibernated:
+		if message.Op != tunnel.OpHibernate {
+			t.Fatalf("worker op = %q, want %q", message.Op, tunnel.OpHibernate)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not receive the hibernate request")
+	}
+	waitClosed(t, worker.closed, "hibernated worker")
+	waitRegistrySize(t, pool, 0)
+
+	select {
+	case detail := <-controller.removeSignal:
+		t.Fatalf("hibernated instance was removed: %+v", detail)
+	case <-time.After(50 * time.Millisecond):
+	}
 }
 
 func TestSnapshotAndRestoreStateOperations(t *testing.T) {

@@ -41,6 +41,9 @@ type parameterClient interface {
 
 type ec2Client interface {
 	RunInstances(context.Context, *ec2.RunInstancesInput, ...func(*ec2.Options)) (*ec2.RunInstancesOutput, error)
+	StartInstances(context.Context, *ec2.StartInstancesInput, ...func(*ec2.Options)) (*ec2.StartInstancesOutput, error)
+	StopInstances(context.Context, *ec2.StopInstancesInput, ...func(*ec2.Options)) (*ec2.StopInstancesOutput, error)
+	CancelSpotInstanceRequests(context.Context, *ec2.CancelSpotInstanceRequestsInput, ...func(*ec2.Options)) (*ec2.CancelSpotInstanceRequestsOutput, error)
 	DescribeInstances(context.Context, *ec2.DescribeInstancesInput, ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error)
 	CreateTags(context.Context, *ec2.CreateTagsInput, ...func(*ec2.Options)) (*ec2.CreateTagsOutput, error)
 	TerminateInstances(context.Context, *ec2.TerminateInstancesInput, ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error)
@@ -134,15 +137,24 @@ func (p *Provisioner) Launch(ctx context.Context, request provision.LaunchReques
 		InstanceMarketOptions: &types.InstanceMarketOptionsRequest{
 			MarketType: types.MarketTypeSpot,
 			SpotOptions: &types.SpotMarketOptions{
-				SpotInstanceType:             types.SpotInstanceTypeOneTime,
-				InstanceInterruptionBehavior: types.InstanceInterruptionBehaviorTerminate,
+				SpotInstanceType:             types.SpotInstanceTypePersistent,
+				InstanceInterruptionBehavior: types.InstanceInterruptionBehaviorHibernate,
 			},
 		},
+		HibernationOptions: &types.HibernationOptionsRequest{
+			Configured: aws.Bool(true),
+		},
 		InstanceInitiatedShutdownBehavior: types.ShutdownBehaviorTerminate,
-		TagSpecifications: []types.TagSpecification{{
-			ResourceType: types.ResourceTypeInstance,
-			Tags:         tagList(tags),
-		}},
+		TagSpecifications: []types.TagSpecification{
+			{
+				ResourceType: types.ResourceTypeInstance,
+				Tags:         tagList(tags),
+			},
+			{
+				ResourceType: types.ResourceTypeSpotInstancesRequest,
+				Tags:         tagList(tags),
+			},
+		},
 	}
 	if subnet := p.subnetFor(request.ClientToken); subnet != "" {
 		input.SubnetId = aws.String(subnet)
@@ -178,7 +190,40 @@ func (p *Provisioner) Launch(ctx context.Context, request provision.LaunchReques
 	return instances, nil
 }
 
+func (p *Provisioner) Start(ctx context.Context, instanceIDs []string) error {
+	for start := 0; start < len(instanceIDs); start += maxResourcesPerTagRequest {
+		end := min(start+maxResourcesPerTagRequest, len(instanceIDs))
+		_, err := p.client.StartInstances(ctx, &ec2.StartInstancesInput{
+			InstanceIds: append([]string(nil), instanceIDs[start:end]...),
+		})
+		if err != nil {
+			return fmt.Errorf("start instances: %w", err)
+		}
+	}
+	return nil
+}
+
+func (p *Provisioner) Hibernate(ctx context.Context, instanceIDs []string) error {
+	for start := 0; start < len(instanceIDs); start += maxResourcesPerTagRequest {
+		end := min(start+maxResourcesPerTagRequest, len(instanceIDs))
+		_, err := p.client.StopInstances(ctx, &ec2.StopInstancesInput{
+			InstanceIds: append([]string(nil), instanceIDs[start:end]...),
+			Hibernate:   aws.Bool(true),
+		})
+		if err != nil {
+			return fmt.Errorf("hibernate instances: %w", err)
+		}
+	}
+	return nil
+}
+
+// Terminate cancels the persistent Spot requests behind the instances before
+// terminating them. A persistent request that is left active would relaunch a
+// replacement instance after the original is terminated.
 func (p *Provisioner) Terminate(ctx context.Context, instanceIDs []string) error {
+	if err := p.cancelSpotRequests(ctx, instanceIDs); err != nil {
+		return err
+	}
 	for start := 0; start < len(instanceIDs); start += maxResourcesPerTagRequest {
 		end := min(start+maxResourcesPerTagRequest, len(instanceIDs))
 		_, err := p.client.TerminateInstances(ctx, &ec2.TerminateInstancesInput{
@@ -190,6 +235,66 @@ func (p *Provisioner) Terminate(ctx context.Context, instanceIDs []string) error
 				continue
 			}
 			return fmt.Errorf("terminate instances: %w", err)
+		}
+	}
+	return nil
+}
+
+func (p *Provisioner) cancelSpotRequests(ctx context.Context, instanceIDs []string) error {
+	requestIDs := make([]string, 0, len(instanceIDs))
+	seen := make(map[string]bool, len(instanceIDs))
+	for start := 0; start < len(instanceIDs); start += maxResourcesPerTagRequest {
+		end := min(start+maxResourcesPerTagRequest, len(instanceIDs))
+		output, err := p.client.DescribeInstances(ctx, &ec2.DescribeInstancesInput{
+			Filters: []types.Filter{{
+				Name:   aws.String("instance-id"),
+				Values: append([]string(nil), instanceIDs[start:end]...),
+			}},
+		})
+		if err != nil {
+			return fmt.Errorf("describe instances for spot requests: %w", err)
+		}
+		for _, reservation := range output.Reservations {
+			for _, instance := range reservation.Instances {
+				requestID := aws.ToString(instance.SpotInstanceRequestId)
+				if requestID == "" || seen[requestID] {
+					continue
+				}
+				seen[requestID] = true
+				requestIDs = append(requestIDs, requestID)
+			}
+		}
+	}
+
+	for start := 0; start < len(requestIDs); start += maxResourcesPerTagRequest {
+		end := min(start+maxResourcesPerTagRequest, len(requestIDs))
+		if err := p.cancelSpotRequestBatch(ctx, requestIDs[start:end]); err != nil {
+			return fmt.Errorf("cancel spot instance requests: %w", err)
+		}
+	}
+	return nil
+}
+
+// cancelSpotRequestBatch cancels a batch and retries individually when EC2
+// rejects the batch for an already-closed request, so one stale ID cannot
+// prevent the remaining persistent requests from being cancelled.
+func (p *Provisioner) cancelSpotRequestBatch(ctx context.Context, requestIDs []string) error {
+	_, err := p.client.CancelSpotInstanceRequests(ctx, &ec2.CancelSpotInstanceRequestsInput{
+		SpotInstanceRequestIds: append([]string(nil), requestIDs...),
+	})
+	if err == nil {
+		return nil
+	}
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode() != "InvalidSpotInstanceRequestID.NotFound" {
+		return err
+	}
+	if len(requestIDs) == 1 {
+		return nil
+	}
+	for _, requestID := range requestIDs {
+		if err := p.cancelSpotRequestBatch(ctx, []string{requestID}); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -217,7 +322,7 @@ func (p *Provisioner) List(ctx context.Context) ([]provision.Instance, error) {
 	filters := []types.Filter{
 		{Name: aws.String("tag:" + provision.TagManaged), Values: []string{"true"}},
 		{Name: aws.String("tag:" + provision.TagOwner), Values: []string{p.opts.Owner}},
-		{Name: aws.String("instance-state-name"), Values: []string{"pending", "running", "stopping"}},
+		{Name: aws.String("instance-state-name"), Values: []string{"pending", "running", "stopping", "stopped"}},
 	}
 	var instances []provision.Instance
 	var nextToken *string

@@ -2,6 +2,7 @@ package ec2provider
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,10 +29,14 @@ func (f *fakeSSM) GetParameter(_ context.Context, input *ssm.GetParameterInput, 
 type fakeEC2 struct {
 	runInput       *ec2.RunInstancesInput
 	runOutput      *ec2.RunInstancesOutput
+	start          []*ec2.StartInstancesInput
+	stop           []*ec2.StopInstancesInput
+	cancelSpot     []*ec2.CancelSpotInstanceRequestsInput
 	describeInputs []*ec2.DescribeInstancesInput
 	describePages  []*ec2.DescribeInstancesOutput
 	createTags     []*ec2.CreateTagsInput
 	terminate      []*ec2.TerminateInstancesInput
+	events         []string
 }
 
 func (f *fakeEC2) RunInstances(_ context.Context, input *ec2.RunInstancesInput, _ ...func(*ec2.Options)) (*ec2.RunInstancesOutput, error) {
@@ -39,8 +44,25 @@ func (f *fakeEC2) RunInstances(_ context.Context, input *ec2.RunInstancesInput, 
 	return f.runOutput, nil
 }
 
+func (f *fakeEC2) StartInstances(_ context.Context, input *ec2.StartInstancesInput, _ ...func(*ec2.Options)) (*ec2.StartInstancesOutput, error) {
+	f.start = append(f.start, input)
+	return &ec2.StartInstancesOutput{}, nil
+}
+
+func (f *fakeEC2) StopInstances(_ context.Context, input *ec2.StopInstancesInput, _ ...func(*ec2.Options)) (*ec2.StopInstancesOutput, error) {
+	f.stop = append(f.stop, input)
+	return &ec2.StopInstancesOutput{}, nil
+}
+
+func (f *fakeEC2) CancelSpotInstanceRequests(_ context.Context, input *ec2.CancelSpotInstanceRequestsInput, _ ...func(*ec2.Options)) (*ec2.CancelSpotInstanceRequestsOutput, error) {
+	f.cancelSpot = append(f.cancelSpot, input)
+	f.events = append(f.events, "cancel")
+	return &ec2.CancelSpotInstanceRequestsOutput{}, nil
+}
+
 func (f *fakeEC2) DescribeInstances(_ context.Context, input *ec2.DescribeInstancesInput, _ ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error) {
 	f.describeInputs = append(f.describeInputs, input)
+	f.events = append(f.events, "describe")
 	index := len(f.describeInputs) - 1
 	if index >= len(f.describePages) {
 		return &ec2.DescribeInstancesOutput{}, nil
@@ -55,10 +77,11 @@ func (f *fakeEC2) CreateTags(_ context.Context, input *ec2.CreateTagsInput, _ ..
 
 func (f *fakeEC2) TerminateInstances(_ context.Context, input *ec2.TerminateInstancesInput, _ ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error) {
 	f.terminate = append(f.terminate, input)
+	f.events = append(f.events, "terminate")
 	return &ec2.TerminateInstancesOutput{}, nil
 }
 
-func TestLaunchUsesOneTimeSpotAndLifecycleTags(t *testing.T) {
+func TestLaunchUsesPersistentSpotAndLifecycleTags(t *testing.T) {
 	now := time.Unix(1_800_000_500, 0)
 	deadline := now.Add(15 * time.Minute)
 	client := &fakeEC2{runOutput: &ec2.RunInstancesOutput{Instances: []types.Instance{{
@@ -95,9 +118,12 @@ func TestLaunchUsesOneTimeSpotAndLifecycleTags(t *testing.T) {
 		t.Fatalf("instance type override = %q", input.InstanceType)
 	}
 	spot := input.InstanceMarketOptions.SpotOptions
-	if spot == nil || spot.SpotInstanceType != types.SpotInstanceTypeOneTime ||
-		spot.InstanceInterruptionBehavior != types.InstanceInterruptionBehaviorTerminate {
+	if spot == nil || spot.SpotInstanceType != types.SpotInstanceTypePersistent ||
+		spot.InstanceInterruptionBehavior != types.InstanceInterruptionBehaviorHibernate {
 		t.Fatalf("spot options = %+v", spot)
+	}
+	if input.HibernationOptions == nil || !aws.ToBool(input.HibernationOptions.Configured) {
+		t.Fatalf("hibernation options = %+v", input.HibernationOptions)
 	}
 	if input.InstanceInitiatedShutdownBehavior != types.ShutdownBehaviorTerminate {
 		t.Fatalf("shutdown behavior = %q", input.InstanceInitiatedShutdownBehavior)
@@ -118,6 +144,19 @@ func TestLaunchUsesOneTimeSpotAndLifecycleTags(t *testing.T) {
 	}
 	if values[provision.TagExpiresAt] != deadline.UTC().Format(time.RFC3339) {
 		t.Fatalf("expiry tag = %q", values[provision.TagExpiresAt])
+	}
+	if len(input.TagSpecifications) != 2 ||
+		input.TagSpecifications[1].ResourceType != types.ResourceTypeSpotInstancesRequest {
+		t.Fatalf("spot request tag specification = %+v", input.TagSpecifications)
+	}
+	spotManaged := false
+	for _, tag := range input.TagSpecifications[1].Tags {
+		if aws.ToString(tag.Key) == provision.TagManaged && aws.ToString(tag.Value) == "true" {
+			spotManaged = true
+		}
+	}
+	if !spotManaged {
+		t.Fatalf("spot request tags = %+v", input.TagSpecifications[1].Tags)
 	}
 }
 
@@ -182,6 +221,80 @@ func TestRenewAndTerminate(t *testing.T) {
 	}
 	if len(client.terminate) != 1 || len(client.terminate[0].InstanceIds) != 2 {
 		t.Fatalf("terminate = %+v", client.terminate)
+	}
+}
+
+func TestTerminateCancelsSpotRequestsBeforeTerminating(t *testing.T) {
+	client := &fakeEC2{describePages: []*ec2.DescribeInstancesOutput{{
+		Reservations: []types.Reservation{{Instances: []types.Instance{
+			{InstanceId: aws.String("i-1"), SpotInstanceRequestId: aws.String("sir-1")},
+			{InstanceId: aws.String("i-2"), SpotInstanceRequestId: aws.String("sir-2")},
+			{InstanceId: aws.String("i-3")},
+		}}},
+	}}}
+	provisioner := newWithClient(client, RuntimeConfig{LaunchTemplateID: "lt-123", Owner: "gateway-a"})
+
+	if err := provisioner.Terminate(context.Background(), []string{"i-1", "i-2", "i-3"}); err != nil {
+		t.Fatalf("terminate: %v", err)
+	}
+	if len(client.cancelSpot) != 1 || len(client.cancelSpot[0].SpotInstanceRequestIds) != 2 ||
+		client.cancelSpot[0].SpotInstanceRequestIds[0] != "sir-1" ||
+		client.cancelSpot[0].SpotInstanceRequestIds[1] != "sir-2" {
+		t.Fatalf("cancel spot requests = %+v", client.cancelSpot)
+	}
+	if len(client.terminate) != 1 || len(client.terminate[0].InstanceIds) != 3 {
+		t.Fatalf("terminate = %+v", client.terminate)
+	}
+	want := []string{"describe", "cancel", "terminate"}
+	if len(client.events) != len(want) {
+		t.Fatalf("events = %v, want %v", client.events, want)
+	}
+	for index := range want {
+		if client.events[index] != want[index] {
+			t.Fatalf("events = %v, want %v", client.events, want)
+		}
+	}
+}
+
+func TestStartAndHibernate(t *testing.T) {
+	client := &fakeEC2{}
+	provisioner := newWithClient(client, RuntimeConfig{LaunchTemplateID: "lt-123", Owner: "gateway-a"})
+
+	if err := provisioner.Start(context.Background(), []string{"i-1", "i-2"}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if len(client.start) != 1 || len(client.start[0].InstanceIds) != 2 {
+		t.Fatalf("start = %+v", client.start)
+	}
+
+	if err := provisioner.Hibernate(context.Background(), []string{"i-1"}); err != nil {
+		t.Fatalf("hibernate: %v", err)
+	}
+	if len(client.stop) != 1 || len(client.stop[0].InstanceIds) != 1 ||
+		client.stop[0].InstanceIds[0] != "i-1" ||
+		!aws.ToBool(client.stop[0].Hibernate) {
+		t.Fatalf("stop = %+v", client.stop)
+	}
+}
+
+func TestListIncludesStoppedInstances(t *testing.T) {
+	client := &fakeEC2{}
+	provisioner := newWithClient(client, RuntimeConfig{LaunchTemplateID: "lt-123", Owner: "gateway-a"})
+
+	if _, err := provisioner.List(context.Background()); err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(client.describeInputs) != 1 {
+		t.Fatalf("describe inputs = %+v", client.describeInputs)
+	}
+	states := ""
+	for _, filter := range client.describeInputs[0].Filters {
+		if aws.ToString(filter.Name) == "instance-state-name" {
+			states = strings.Join(filter.Values, ",")
+		}
+	}
+	if !strings.Contains(states, "stopped") {
+		t.Fatalf("instance states filter = %q, want stopped included", states)
 	}
 }
 

@@ -34,6 +34,10 @@ type InstanceController interface {
 	RemoveInstance(detail Detail)
 }
 
+type Hibernator interface {
+	HibernateInstance(detail Detail) bool
+}
+
 type PoolOptions struct {
 	Token           string
 	SkipIdleReaping bool
@@ -172,6 +176,15 @@ func (pool *Pool) reapIdle() int {
 
 			if pool.BeforeWorkerRemove != nil {
 				pool.BeforeWorkerRemove(info)
+			}
+
+			if hibernator, ok := pool.instanceController.(Hibernator); ok {
+				if hibernator.HibernateInstance(info) {
+					log.Printf("hibernating idle worker %s after %s", candidate.id, now.Sub(candidate.idleSince))
+					_ = candidate.worker.sendJSON(workerMessage{Op: tunnel.OpHibernate, Worker: candidate.id})
+					candidate.worker.close()
+					return
+				}
 			}
 
 			_ = candidate.worker.sendJSON(workerMessage{Op: tunnel.OpEvict, Worker: candidate.id})

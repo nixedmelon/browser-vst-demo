@@ -17,6 +17,7 @@ const (
 	OpRestore      = "restore"
 	OpRestoreDone  = "restore_done"
 	OpEvict        = "evict"
+	OpHibernate    = "hibernate"
 	OpError        = "error"
 )
 

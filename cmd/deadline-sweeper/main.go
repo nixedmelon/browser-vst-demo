@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/smithy-go"
 
 	"vst-browser-demo/internal/provision"
 )
@@ -29,6 +31,7 @@ const (
 
 type ec2Client interface {
 	DescribeInstances(context.Context, *ec2.DescribeInstancesInput, ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error)
+	CancelSpotInstanceRequests(context.Context, *ec2.CancelSpotInstanceRequestsInput, ...func(*ec2.Options)) (*ec2.CancelSpotInstanceRequestsOutput, error)
 	TerminateInstances(context.Context, *ec2.TerminateInstancesInput, ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error)
 }
 
@@ -61,12 +64,39 @@ func graceFromEnv() time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
+// cancelSpotRequestBatch cancels a batch and retries individually when EC2
+// rejects the batch for an already-closed request, so one stale ID cannot
+// prevent the remaining persistent requests from being cancelled.
+func cancelSpotRequestBatch(ctx context.Context, client ec2Client, requestIDs []string) error {
+	_, err := client.CancelSpotInstanceRequests(ctx, &ec2.CancelSpotInstanceRequestsInput{
+		SpotInstanceRequestIds: append([]string(nil), requestIDs...),
+	})
+	if err == nil {
+		return nil
+	}
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode() != "InvalidSpotInstanceRequestID.NotFound" {
+		return err
+	}
+	if len(requestIDs) == 1 {
+		return nil
+	}
+	for _, requestID := range requestIDs {
+		if err := cancelSpotRequestBatch(ctx, client, []string{requestID}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func sweep(ctx context.Context, client ec2Client, now time.Time, grace time.Duration) ([]string, error) {
 	filters := []types.Filter{
 		{Name: aws.String("tag:" + provision.TagManaged), Values: []string{"true"}},
-		{Name: aws.String("instance-state-name"), Values: []string{"pending", "running", "stopping"}},
+		{Name: aws.String("instance-state-name"), Values: []string{"pending", "running", "stopping", "stopped"}},
 	}
 	var expired []string
+	var spotRequests []string
+	seenRequests := make(map[string]bool)
 	var nextToken *string
 	for {
 		output, err := client.DescribeInstances(ctx, &ec2.DescribeInstancesInput{
@@ -93,6 +123,10 @@ func sweep(ctx context.Context, client ec2Client, now time.Time, grace time.Dura
 				}
 				if now.After(expiresAt.Add(grace)) {
 					expired = append(expired, id)
+					if requestID := aws.ToString(instance.SpotInstanceRequestId); requestID != "" && !seenRequests[requestID] {
+						seenRequests[requestID] = true
+						spotRequests = append(spotRequests, requestID)
+					}
 				}
 			}
 		}
@@ -100,6 +134,12 @@ func sweep(ctx context.Context, client ec2Client, now time.Time, grace time.Dura
 			break
 		}
 		nextToken = output.NextToken
+	}
+	for start := 0; start < len(spotRequests); start += maxTerminateAt {
+		end := min(start+maxTerminateAt, len(spotRequests))
+		if err := cancelSpotRequestBatch(ctx, client, spotRequests[start:end]); err != nil {
+			return expired, fmt.Errorf("cancel spot instance requests: %w", err)
+		}
 	}
 	for start := 0; start < len(expired); start += maxTerminateAt {
 		end := min(start+maxTerminateAt, len(expired))

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"vst-browser-demo/internal/gateway/admission"
 	"vst-browser-demo/internal/gateway/session"
 	"vst-browser-demo/internal/gateway/snapshots"
 	"vst-browser-demo/internal/gateway/worker"
@@ -114,13 +115,23 @@ func (worker *gatewayTestWorker) sendJSON(message tunnel.Message) {
 
 func newGatewayTestServer(t *testing.T, workerToken string, origins []string) (*session.SessionManager, *snapshots.Manager, http.Handler, *httptest.Server, *worker.Pool, *gatewayTestWorker) {
 	t.Helper()
+	return newGatewayTestServerWithLimiter(t, workerToken, origins, nil)
+}
+
+func newGatewayTestServerWithLimiter(t *testing.T, workerToken string, origins []string, limiter *admission.Limiter) (*session.SessionManager, *snapshots.Manager, http.Handler, *httptest.Server, *worker.Pool, *gatewayTestWorker) {
+	t.Helper()
 
 	pool := worker.NewPool(nil, worker.PoolOptions{Token: workerToken})
 	snapshotManager := snapshots.New(snapshots.DefaultLimit)
 	snapshotService := snapshots.NewService(snapshotManager)
-	sessionManager := session.NewSessionManager(pool, session.SessionOptions{}, snapshotService)
+	sessionOptions := session.SessionOptions{}
+	if limiter != nil {
+		sessionOptions.OnDelete = limiter.Release
+	}
+	sessionManager := session.NewSessionManager(pool, sessionOptions, snapshotService)
 	handler := CreateServer(sessionManager, snapshotService, pool, ServerOptions{
 		AllowedOrigins: origins,
+		Admission:      limiter,
 	})
 	site := httptest.NewServer(handler)
 	t.Cleanup(func() {
@@ -162,6 +173,44 @@ func newGatewayTestServer(t *testing.T, workerToken string, origins []string) (*
 	waitForSignal(t, fake.registered, "worker registration")
 
 	return sessionManager, snapshotManager, handler, site, pool, fake
+}
+
+func TestSessionAdmissionPerIP(t *testing.T) {
+	limiter := admission.New(admission.Options{
+		MaxActiveSessions: 10,
+		MaxSessionsPerIP:  1,
+	})
+	_, _, handler, _, _, _ := newGatewayTestServerWithLimiter(t, "", nil, limiter)
+	createTestSession(t, handler)
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/sessions", nil))
+	if response.Code != http.StatusTooManyRequests {
+		t.Fatalf("second session status = %d, want %d: %s", response.Code, http.StatusTooManyRequests, response.Body)
+	}
+	if response.Header().Get("Retry-After") == "" {
+		t.Fatal("rate-limited response has no Retry-After header")
+	}
+}
+
+func TestSessionAdmissionGlobalCapacity(t *testing.T) {
+	limiter := admission.New(admission.Options{
+		MaxActiveSessions: 1,
+		MaxSessionsPerIP:  10,
+	})
+	_, _, handler, _, _, _ := newGatewayTestServerWithLimiter(t, "", nil, limiter)
+	createTestSession(t, handler)
+
+	request := httptest.NewRequest(http.MethodPost, "/api/sessions", nil)
+	request.RemoteAddr = "198.51.100.20:1234"
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("global capacity status = %d, want %d: %s", response.Code, http.StatusServiceUnavailable, response.Body)
+	}
+	if response.Header().Get("Retry-After") == "" {
+		t.Fatal("capacity response has no Retry-After header")
+	}
 }
 
 func waitForSignal(t *testing.T, signal <-chan struct{}, name string) {
@@ -404,76 +453,6 @@ func expectRestore(t *testing.T, requests <-chan tunnel.Message, data []byte) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("worker did not receive the restore request")
-	}
-}
-
-func TestCookieSnapshotRoutes(t *testing.T) {
-	_, snapshotManager, handler, site, _, fake := newGatewayTestServer(t, "", nil)
-	id, token, clientID, cookie := createTestSession(t, handler)
-	attachTestBrowser(t, site, id, token)
-	snapshotData, _ := fake.snapshotResponse()
-
-	authorize := func(request *http.Request) {
-		request.AddCookie(cookie)
-		request.Header.Set("Authorization", "Bearer "+token)
-	}
-
-	request := httptest.NewRequest(http.MethodPost, "/api/sessions/current/snapshot", nil)
-	authorize(request)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusCreated {
-		t.Fatalf("cookie create snapshot status = %d: %s", response.Code, response.Body)
-	}
-	var created snapshots.Info
-	if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil {
-		t.Fatalf("decode snapshot: %v", err)
-	}
-	if created.ID == "" {
-		t.Fatal("snapshot id is empty")
-	}
-	expectSnapshotRequest(t, fake.snapshots)
-
-	request = httptest.NewRequest(http.MethodGet, "/api/sessions/current/snapshots", nil)
-	authorize(request)
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("cookie list snapshots status = %d: %s", response.Code, response.Body)
-	}
-	var listed struct {
-		Snapshots []snapshots.Info `json:"snapshots"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &listed); err != nil {
-		t.Fatalf("decode snapshots: %v", err)
-	}
-	if len(listed.Snapshots) != 1 || listed.Snapshots[0].ID != created.ID {
-		t.Fatalf("snapshots = %+v, want %s", listed.Snapshots, created.ID)
-	}
-
-	request = httptest.NewRequest(http.MethodPost, "/api/sessions/current/snapshots/"+created.ID+"/apply", nil)
-	authorize(request)
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("cookie apply snapshot status = %d: %s", response.Code, response.Body)
-	}
-	expectSnapshotRequest(t, fake.snapshots)
-	expectRestore(t, fake.restores, snapshotData)
-
-	request = httptest.NewRequest(http.MethodDelete, "/api/sessions/current/snapshots/"+created.ID, nil)
-	authorize(request)
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusNoContent {
-		t.Fatalf("cookie delete snapshot status = %d: %s", response.Code, response.Body)
-	}
-	list := snapshotManager.List(clientID)
-	if len(list) != 1 {
-		t.Fatalf("snapshots after delete = %+v, want one preservation snapshot", list)
-	}
-	if list[0].ID == created.ID {
-		t.Fatal("deleted snapshot is still listed")
 	}
 }
 

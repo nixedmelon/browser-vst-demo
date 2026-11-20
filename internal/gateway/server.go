@@ -8,9 +8,11 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"vst-browser-demo/internal/gateway/admission"
 	"vst-browser-demo/internal/gateway/session"
 	"vst-browser-demo/internal/gateway/snapshots"
 	"vst-browser-demo/internal/gateway/worker"
@@ -35,22 +37,36 @@ type sessionWarningMessage struct {
 
 type ServerOptions struct {
 	AllowedOrigins []string
+	Admission      *admission.Limiter
+	TrustedProxies []string
 }
 
 type ServerContext struct {
 	sessionManager  *session.SessionManager
 	snapshotService *snapshots.Service
 	workerPool      *worker.Pool
+	admission       *admission.Limiter
 	upgrader        websocket.Upgrader
 }
 
 func CreateServer(sessionManager *session.SessionManager, snapshotService *snapshots.Service, workerPool *worker.Pool, serverOptions ServerOptions) *echo.Echo {
 	e := echo.New()
 
+	trustOptions := make([]echo.TrustOption, 0, len(serverOptions.TrustedProxies))
+	for _, trusted := range serverOptions.TrustedProxies {
+		_, network, err := net.ParseCIDR(trusted)
+		if err != nil {
+			continue
+		}
+		trustOptions = append(trustOptions, echo.TrustIPRange(network))
+	}
+	e.IPExtractor = echo.ExtractIPFromXFFHeader(trustOptions...)
+
 	router := &ServerContext{
 		sessionManager:  sessionManager,
 		snapshotService: snapshotService,
 		workerPool:      workerPool,
+		admission:       serverOptions.Admission,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
 				return originAllowed(r, serverOptions.AllowedOrigins)
@@ -63,10 +79,6 @@ func CreateServer(sessionManager *session.SessionManager, snapshotService *snaps
 	e.GET("/api/sessions/:id/snapshots", router.listSnapshots)
 	e.POST("/api/sessions/:id/snapshots/:snapshot/apply", router.applySnapshot)
 	e.DELETE("/api/sessions/:id/snapshots/:snapshot", router.deleteSnapshot)
-	e.POST("/api/sessions/current/snapshot", router.doSnapshot)
-	e.GET("/api/sessions/current/snapshots", router.listSnapshots)
-	e.POST("/api/sessions/current/snapshots/:snapshot/apply", router.applySnapshot)
-	e.DELETE("/api/sessions/current/snapshots/:snapshot", router.deleteSnapshot)
 	e.GET("/api/sessions/ws", router.startSession)
 	e.GET("/api/sessions/:id/ws", router.startSession)
 
@@ -78,16 +90,42 @@ func CreateServer(sessionManager *session.SessionManager, snapshotService *snaps
 }
 
 func (serverContext *ServerContext) initSession(c *echo.Context) error {
-	// TODO Re-acquire based on an ID tied to IP
+	var slot *admission.Slot
+	if serverContext.admission != nil {
+		var retryAfter time.Duration
+		var err error
+		slot, retryAfter, err = serverContext.admission.Admit(c.RealIP())
+		if err != nil {
+			status := http.StatusTooManyRequests
+			message := "Too many sessions from this address. Try again shortly."
+			if errors.Is(err, admission.ErrCapacity) {
+				status = http.StatusServiceUnavailable
+				message = "The service is at capacity. Try again shortly."
+			}
+			seconds := int((retryAfter + time.Second - 1) / time.Second)
+			if seconds <= 0 {
+				seconds = 30
+			}
+			c.Response().Header().Set("Retry-After", strconv.Itoa(seconds))
+			return c.JSON(status, map[string]string{"error": message})
+		}
+	}
+
 	session, err := serverContext.sessionManager.CreateReservation(c.Request().Context())
 
 	if err != nil {
+		if slot != nil {
+			serverContext.admission.ReleaseSlot(slot)
+		}
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			return c.JSON(http.StatusServiceUnavailable, map[string]string{
 				"error": "No worker available",
 			})
 		}
 		return c.NoContent(http.StatusInternalServerError)
+	}
+	if slot != nil {
+		serverContext.admission.Bind(session.ID, slot)
 	}
 
 	setSessionCookie(c, session.ID)
@@ -198,22 +236,10 @@ func (serverContext *ServerContext) startSession(c *echo.Context) error {
 	return nil
 }
 
+// resolveSession validates an explicit session ID and bearer token. Callers
+// must be registered with an :id route parameter.
 func (serverContext *ServerContext) resolveSession(c *echo.Context) (*session.Session, error) {
-	id := c.Param("id")
-	fromCookie := id == ""
-	if fromCookie {
-		cookie, err := c.Cookie(sessionCookieName)
-		if err != nil || cookie.Value == "" {
-			return nil, session.ErrSessionMissing
-		}
-		id = cookie.Value
-	}
-
-	sess, err := serverContext.sessionManager.Validate(id, requestToken(c.Request()))
-	if err != nil && fromCookie && errors.Is(err, session.ErrSessionMissing) {
-		clearSessionCookie(c)
-	}
-	return sess, err
+	return serverContext.sessionManager.Validate(c.Param("id"), requestToken(c.Request()))
 }
 
 func (serverContext *ServerContext) doSnapshot(c *echo.Context) error {

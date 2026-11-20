@@ -151,6 +151,23 @@ func TestDeleteRemovesSession(t *testing.T) {
 	}
 }
 
+func TestDeleteCallsOnDeleteOnce(t *testing.T) {
+	deleted := make([]string, 0, 1)
+	manager := NewSessionManager(nil, SessionOptions{
+		OnDelete: func(sessionID string) {
+			deleted = append(deleted, sessionID)
+		},
+	}, nil)
+	session := addTestSession(manager, "session-1", "token", "client-1", "", sessionAttached)
+
+	manager.Delete(session)
+	manager.Delete(session)
+
+	if len(deleted) != 1 || deleted[0] != "session-1" {
+		t.Fatalf("deleted IDs = %v, want [session-1]", deleted)
+	}
+}
+
 func TestMaintainOnceExpiry(t *testing.T) {
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	cases := []struct {
