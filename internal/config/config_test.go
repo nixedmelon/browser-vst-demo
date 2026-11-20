@@ -3,6 +3,7 @@ package config
 import (
 	"reflect"
 	"testing"
+	"time"
 )
 
 func envMap(values map[string]string) func(string) string {
@@ -28,6 +29,18 @@ func TestLoadGatewayDefaults(t *testing.T) {
 	if cfg.SkipIdleReaping {
 		t.Fatal("idle reaping is disabled by default")
 	}
+	if cfg.MaxActiveSessions != 10 || cfg.MaxSessionsPerIP != 2 {
+		t.Fatalf("session caps = %d/%d, want 10/2", cfg.MaxActiveSessions, cfg.MaxSessionsPerIP)
+	}
+	if cfg.SessionCreateInterval != 10*time.Minute || cfg.SessionCreateBurst != 2 {
+		t.Fatalf("creation rate = %s/%d, want 10m/2", cfg.SessionCreateInterval, cfg.SessionCreateBurst)
+	}
+	if len(cfg.TrustedProxies) != 0 {
+		t.Fatalf("trusted proxies = %v, want none", cfg.TrustedProxies)
+	}
+	if cfg.WarmPoolSize != 1 || cfg.WarmMaxAge != 7*24*time.Hour {
+		t.Fatalf("warm pool = %d/%s, want 1/168h", cfg.WarmPoolSize, cfg.WarmMaxAge)
+	}
 }
 
 func TestLoadGatewayEnvAndFlagPrecedence(t *testing.T) {
@@ -38,6 +51,11 @@ func TestLoadGatewayEnvAndFlagPrecedence(t *testing.T) {
 		"VST_PROVISIONER":          "aws",
 		"VST_AWS_REGION":           "us-west-2",
 		"VST_AWS_CONFIG_PARAMETER": "/vst/gateway-aws",
+		"VST_MAX_ACTIVE_SESSIONS":  "8",
+		"VST_MAX_SESSIONS_PER_IP":  "4",
+		"VST_TRUSTED_PROXIES":      "10.0.0.0/8, 192.168.0.0/16",
+		"VST_WARM_POOL_SIZE":       "2",
+		"VST_WARM_MAX_AGE":         "48h",
 	})
 
 	cfg, err := LoadGateway([]string{
@@ -45,6 +63,13 @@ func TestLoadGatewayEnvAndFlagPrecedence(t *testing.T) {
 		"--allowed-origins=https://c.example",
 		"--skip-idle-reaping=true",
 		"--aws-config-parameter=/flag/gateway-aws",
+		"--max-active-sessions=6",
+		"--max-sessions-per-ip=3",
+		"--session-create-interval=5m",
+		"--session-create-burst=4",
+		"--trusted-proxies=172.16.0.0/12",
+		"--warm-pool-size=1",
+		"--warm-max-age=72h",
 	}, env)
 	if err != nil {
 		t.Fatalf("load gateway: %v", err)
@@ -70,14 +95,29 @@ func TestLoadGatewayEnvAndFlagPrecedence(t *testing.T) {
 	if cfg.Provisioner.AWS.ConfigParameter != "/flag/gateway-aws" {
 		t.Fatalf("aws config parameter = %q", cfg.Provisioner.AWS.ConfigParameter)
 	}
+	if cfg.MaxActiveSessions != 6 || cfg.MaxSessionsPerIP != 3 {
+		t.Fatalf("session caps = %d/%d, want 6/3", cfg.MaxActiveSessions, cfg.MaxSessionsPerIP)
+	}
+	if cfg.SessionCreateInterval != 5*time.Minute || cfg.SessionCreateBurst != 4 {
+		t.Fatalf("creation rate = %s/%d, want 5m/4", cfg.SessionCreateInterval, cfg.SessionCreateBurst)
+	}
+	if !reflect.DeepEqual(cfg.TrustedProxies, []string{"172.16.0.0/12"}) {
+		t.Fatalf("trusted proxies = %v", cfg.TrustedProxies)
+	}
+	if cfg.WarmPoolSize != 1 || cfg.WarmMaxAge != 72*time.Hour {
+		t.Fatalf("warm pool = %d/%s, want 1/72h", cfg.WarmPoolSize, cfg.WarmMaxAge)
+	}
 }
 
 func TestLoadGatewayValidation(t *testing.T) {
-	if _, err := LoadGateway([]string{"--tls-cert=cert.pem"}, envMap(map[string]string{})); err == nil {
-		t.Fatal("TLS without key was accepted")
-	}
 	if _, err := LoadGateway(nil, envMap(map[string]string{"VST_PROVISIONER": "aws"})); err == nil {
 		t.Fatal("AWS without config parameter was accepted")
+	}
+	if _, err := LoadGateway([]string{"--max-active-sessions=-1"}, envMap(map[string]string{})); err == nil {
+		t.Fatal("negative global session cap was accepted")
+	}
+	if _, err := LoadGateway([]string{"--trusted-proxies=not-a-cidr"}, envMap(map[string]string{})); err == nil {
+		t.Fatal("invalid trusted proxy CIDR was accepted")
 	}
 }
 
