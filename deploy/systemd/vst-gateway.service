@@ -1,0 +1,28 @@
+[Unit]
+Description=VST browser demo gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=vst-gateway
+Group=vst-gateway
+WorkingDirectory=/var/lib/vst-gateway
+EnvironmentFile=/etc/vst-gateway.env
+ExecStart=/usr/local/bin/gateway
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

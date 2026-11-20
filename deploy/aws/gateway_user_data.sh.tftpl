@@ -1,0 +1,129 @@
+#!/bin/bash
+# gateway-sha256: ${gateway_sha256}
+# caddy-sha256: ${caddy_sha256}
+set -euo pipefail
+exec > >(tee /var/log/vst-gateway-bootstrap.log | logger -t vst-gateway-bootstrap) 2>&1
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y --no-install-recommends ca-certificates curl awscli
+
+aws s3 cp --region "${aws_region}" "s3://${artifact_bucket}/gateway" /usr/local/bin/gateway
+aws s3 cp --region "${aws_region}" "s3://${artifact_bucket}/caddy" /usr/local/bin/caddy
+chmod 0755 /usr/local/bin/gateway /usr/local/bin/caddy
+
+# SSM Session Manager gives shell access without opening an inbound port.
+if ! command -v amazon-ssm-agent >/dev/null 2>&1 && ! snap list amazon-ssm-agent >/dev/null 2>&1; then
+  if curl -fsSL --retry 3 -o /tmp/amazon-ssm-agent.deb \
+    "https://s3.${aws_region}.amazonaws.com/amazon-ssm-${aws_region}/latest/debian_arm64/amazon-ssm-agent.deb"; then
+    dpkg -i /tmp/amazon-ssm-agent.deb || true
+  fi
+fi
+systemctl enable --now amazon-ssm-agent || true
+systemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service || true
+
+WORKER_TOKEN=$(aws ssm get-parameter --region "${aws_region}" --name "${worker_token_parameter}" --with-decryption --query Parameter.Value --output text)
+CLOUDFLARE_API_TOKEN=$(aws ssm get-parameter --region "${aws_region}" --name "${cloudflare_api_token_parameter}" --with-decryption --query Parameter.Value --output text)
+
+id vst-gateway >/dev/null 2>&1 || useradd --system --home /var/lib/vst-gateway --shell /usr/sbin/nologin vst-gateway
+id caddy >/dev/null 2>&1 || useradd --system --home /var/lib/caddy --shell /usr/sbin/nologin caddy
+install -d -o vst-gateway -g vst-gateway /var/lib/vst-gateway
+install -d -o caddy -g caddy /var/lib/caddy
+install -d /etc/caddy
+
+cat >/etc/vst-gateway.env <<ENV
+VST_GATEWAY_ADDR=127.0.0.1:8080
+VST_WORKER_TOKEN=$WORKER_TOKEN
+VST_ALLOWED_ORIGINS=${allowed_origins}
+VST_TRUSTED_PROXIES=127.0.0.1/32
+VST_PROVISIONER=aws
+VST_AWS_REGION=${aws_region}
+VST_AWS_CONFIG_PARAMETER=${runtime_parameter}
+ENV
+chmod 0600 /etc/vst-gateway.env
+
+cat >/etc/caddy/caddy.env <<ENV
+CLOUDFLARE_API_TOKEN=$CLOUDFLARE_API_TOKEN
+ENV
+chmod 0600 /etc/caddy/caddy.env
+
+cat >/etc/caddy/Caddyfile <<'CADDY'
+{
+	admin off
+	${caddy_email_line}
+}
+
+${gateway_domain} {
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
+}
+CADDY
+
+cat >/etc/systemd/system/vst-gateway.service <<'UNIT'
+[Unit]
+Description=VST browser demo gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=vst-gateway
+Group=vst-gateway
+WorkingDirectory=/var/lib/vst-gateway
+EnvironmentFile=/etc/vst-gateway.env
+ExecStart=/usr/local/bin/gateway
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+cat >/etc/systemd/system/vst-caddy.service <<'UNIT'
+[Unit]
+Description=Caddy reverse proxy for the VST gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=caddy
+Group=caddy
+Environment=HOME=/var/lib/caddy
+EnvironmentFile=/etc/caddy/caddy.env
+ExecStart=/usr/local/bin/caddy run --config /etc/caddy/Caddyfile
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+StateDirectory=caddy
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/caddy
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now vst-gateway
+systemctl enable --now vst-caddy

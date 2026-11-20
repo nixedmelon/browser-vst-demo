@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -56,8 +58,35 @@ func LoadCatalog(ctx context.Context, path string) ([]Plugin, error) {
 	return LoadLabelCatalog(ctx)
 }
 
-// LoadLabelCatalog builds a catalog from the labels of local Podman images.
+// LoadLabelCatalog builds a catalog from local image labels plus shared-image
+// extra manifests such as images/plugins/fullbucket/extra-catalog.json.
 func LoadLabelCatalog(ctx context.Context) ([]Plugin, error) {
+	plugins, err := LoadLabelCatalogOnly(ctx)
+	if err != nil {
+		return nil, err
+	}
+	extra, err := loadExtraCatalogs()
+	if err != nil {
+		return nil, err
+	}
+	plugins = append(plugins, extra...)
+
+	seen := make(map[string]bool, len(plugins))
+	for _, plugin := range plugins {
+		if seen[plugin.Key] {
+			return nil, fmt.Errorf("duplicate plugin key %q in label and extra catalogs", plugin.Key)
+		}
+		seen[plugin.Key] = true
+	}
+	sort.Slice(plugins, func(left, right int) bool {
+		return plugins[left].Key < plugins[right].Key
+	})
+	return plugins, nil
+}
+
+// LoadLabelCatalogOnly returns the plugins described by image labels. Catalog
+// generation uses this and merges the shared-image extra manifests itself.
+func LoadLabelCatalogOnly(ctx context.Context) ([]Plugin, error) {
 	// Labels are part of the image list; querying them here avoids a separate
 	// podman inspect process (and its startup cost) for every image.
 	output, err := exec.CommandContext(ctx, "podman", "images",
@@ -71,6 +100,62 @@ func LoadLabelCatalog(ctx context.Context) ([]Plugin, error) {
 		return nil, err
 	}
 	return parseCatalog(string(output))
+}
+
+// loadExtraCatalogs merges catalog entries for shared images, whose one image
+// cannot carry a separate label set for every plugin. Paths can be provided in
+// VST_CATALOG_EXTRA, and images/plugins/*/extra-catalog.json is discovered when
+// running from the repository root.
+func loadExtraCatalogs() ([]Plugin, error) {
+	paths := make(map[string]bool)
+	add := func(path string) {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			return
+		}
+		if absolute, err := filepath.Abs(path); err == nil {
+			path = absolute
+		}
+		paths[filepath.Clean(path)] = true
+	}
+	if value := os.Getenv("VST_CATALOG_EXTRA"); value != "" {
+		for _, path := range strings.Split(value, ",") {
+			add(path)
+		}
+	}
+	matches, _ := filepath.Glob(filepath.Join("images", "plugins", "*", "extra-catalog.json"))
+	for _, path := range matches {
+		add(path)
+	}
+	return loadExtraCatalogPaths(paths)
+}
+
+func loadExtraCatalogPaths(paths map[string]bool) ([]Plugin, error) {
+	ordered := make([]string, 0, len(paths))
+	for path := range paths {
+		ordered = append(ordered, path)
+	}
+	sort.Strings(ordered)
+
+	plugins := make([]Plugin, 0)
+	for _, path := range ordered {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read extra catalog %s: %w", path, err)
+		}
+		parsed, err := ParseCatalogManifest(data, filepath.Dir(path))
+		if err != nil {
+			return nil, fmt.Errorf("extra catalog %s: %w", path, err)
+		}
+		for index := range parsed {
+			// A label catalog uses the local Podman images; artifacts belong
+			// to the generated deployment manifest.
+			parsed[index].Artifact = ""
+			parsed[index].Digest = ""
+		}
+		plugins = append(plugins, parsed...)
+	}
+	return plugins, nil
 }
 
 func parseCatalog(output string) ([]Plugin, error) {

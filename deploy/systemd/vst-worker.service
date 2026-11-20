@@ -1,0 +1,29 @@
+[Unit]
+Description=VST browser demo worker agent
+Wants=network-online.target
+After=network-online.target mnt-vst-plugins.mount
+Requires=mnt-vst-plugins.mount
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=vst
+Group=vst
+WorkingDirectory=/var/lib/vst-worker
+EnvironmentFile=/etc/vst-worker.env
+ExecStart=/usr/local/bin/worker \
+  --gateway ${VST_GATEWAY_URL} \
+  --engine /usr/local/bin/engine \
+  --id ${VST_WORKER_ID} \
+  --instance ${VST_WORKER_INSTANCE} \
+  --zone ${VST_WORKER_ZONE} \
+  --version ${VST_WORKER_VERSION} \
+  --catalog ${VST_WORKER_CATALOG} \
+  --token ${VST_WORKER_TOKEN}
+Restart=on-failure
+RestartSec=2
+KillMode=mixed
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

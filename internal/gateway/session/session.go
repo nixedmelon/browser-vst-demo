@@ -70,6 +70,7 @@ type Session struct {
 
 type SessionOptions struct {
 	SkipSessionExpiration bool
+	OnDelete              func(sessionID string)
 }
 
 type SessionManager struct {
@@ -588,6 +589,9 @@ func (sessionManager *SessionManager) Delete(session *Session) {
 
 	if connection != nil {
 		_ = connection.EndSession(context.Background())
+	}
+	if sessionManager.options.OnDelete != nil {
+		sessionManager.options.OnDelete(session.ID)
 	}
 }
 
