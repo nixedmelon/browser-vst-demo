@@ -39,6 +39,7 @@ func startNodeContainer(name, session, nodeDir string, plugin Plugin, hostImage 
 		"--read-only",
 		"--tmpfs", "/tmp:rw,size=256m",
 		"--tmpfs", "/home/vst:rw,size=64m",
+		"--tmpfs", "/root:rw,size=512m",
 		"--tmpfs", "/run:rw,size=16m",
 		"--tmpfs", "/var/lib/xkb:rw,size=16m",
 		"--mount", "type=image,source=" + hostImage + ",destination=/opt/host",
