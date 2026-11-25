@@ -1,16 +1,31 @@
 export class AudioOutput {
 	private context: AudioContext | null = null;
 	private gain: GainNode | null = null;
+	private volume = 1;
 	private nextTime = 0;
 
 	async start(): Promise<void> {
 		if (!this.context) {
 			this.context = new AudioContext({ sampleRate: 48000 });
 			this.gain = this.context.createGain();
-			this.gain.gain.value = 1;
+			this.gain.gain.value = this.volume;
 			this.gain.connect(this.context.destination);
 		}
 		await this.context.resume();
+	}
+
+	setVolume(value: number): void {
+		this.volume = Math.min(1, Math.max(0, value));
+		const context = this.context;
+		const gain = this.gain;
+		if (!context || !gain) return;
+		const now = context.currentTime;
+		gain.gain.cancelScheduledValues(now);
+		gain.gain.setTargetAtTime(this.volume, now, 0.01);
+	}
+
+	getVolume(): number {
+		return this.volume;
 	}
 
 	push(samples: Int16Array): void {

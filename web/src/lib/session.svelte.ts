@@ -52,6 +52,7 @@ export class Session {
 	levels = $state<Record<string, number>>({});
 	parameters = $state<Record<string, Parameter[]>>({});
 	master = $state(0);
+	volume = $state(1);
 	status = $state<SessionStatus>('connecting');
 	error = $state('');
 	audioStarted = $state(false);
@@ -201,8 +202,8 @@ export class Session {
 			case 'waiting':
 				this.modal.show({
 					id: sessionStatusModal,
-					title: 'Waiting for a worker',
-					message: 'No worker is available yet. Your session will start automatically when one is free.',
+					title: 'Provisioning worker',
+					message: 'All available workers are busy, so we\'re spinning up a new worker. This can take up to a minute or longer depending on capacity. This modal will close automatically once your session has started.',
 					dismissible: false
 				});
 				break;
@@ -491,6 +492,11 @@ export class Session {
 		await this.audio.start();
 		this.audioStarted = true;
 		this.send({ op: ClientOp.Start });
+	}
+
+	setVolume(value: number): void {
+		this.volume = Math.min(1, Math.max(0, value));
+		this.audio.setVolume(this.volume);
 	}
 
 	async refreshSnapshots(): Promise<void> {

@@ -2,11 +2,11 @@
 	import {onMount} from 'svelte';
 	import {type NodeView, Session} from '$lib/session.svelte';
 	import NodeCard from '$lib/components/NodeCard.svelte';
-	import Piano from '$lib/components/Piano.svelte';
 	import Toolbar from '$lib/components/Toolbar.svelte';
 	import NodeBar from "$lib/components/NodeBar.svelte";
 	import PluginSelection from "$lib/components/PluginSelection.svelte";
 	import { getModalContext } from '$lib/modal.svelte';
+	import Piano from "$lib/components/Piano.svelte";
 
 	const modal = getModalContext();
 	const session = new Session(modal);
@@ -183,16 +183,16 @@
 	<Toolbar {session} />
 	{#if !loading}
 		{#if isAddingNode || !orderedNodes.length}
-			{#if session.nodes.length}
-				<div>
-					<button onclick={()=> isAddingNode = false} class="rounded border font-mono border-orange-500 px-2 py-1 text-xs hover:border-accent">
-						Cancel
-					</button>
-				</div>
-			{/if}
-			<PluginSelection plugins={session.plugins} onSelect={addNode} />
+			<div class="min-h-0 flex-1 overflow-auto px-2">
+				<PluginSelection
+					plugins={session.plugins}
+					onSelect={addNode}
+					showCancel={session.nodes.length > 0}
+					onCancel={() => isAddingNode = false}
+				/>
+			</div>
         {:else}
-			<main class="h-full overflow-auto">
+			<main class="min-h-0 flex-1 overflow-auto">
 				<div class="mb-5">
 					<NodeBar
 							nodes={orderedNodes}
