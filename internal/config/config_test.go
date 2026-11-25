@@ -166,8 +166,7 @@ func TestLoadWorkerDefaultsAndValidation(t *testing.T) {
 
 func TestLoadEngine(t *testing.T) {
 	env := envMap(map[string]string{
-		"VST_DEMO_HOST_IMAGE": "localhost/test-host:dev",
-		"VST_CATALOG_FILE":    "/tmp/catalog.json",
+		"VST_CATALOG_FILE": "/tmp/catalog.json",
 	})
 	cfg, err := LoadEngine([]string{"--id=session-1", "--sock=/tmp/engine.sock"}, env)
 	if err != nil {
@@ -176,7 +175,7 @@ func TestLoadEngine(t *testing.T) {
 	if cfg.ID != "session-1" || cfg.Socket != "/tmp/engine.sock" {
 		t.Fatalf("engine config = %+v", cfg)
 	}
-	if cfg.HostImage != "localhost/test-host:dev" || cfg.CatalogFile != "/tmp/catalog.json" {
+	if cfg.CatalogFile != "/tmp/catalog.json" {
 		t.Fatalf("engine runtime config = %+v", cfg)
 	}
 	if _, err := LoadEngine(nil, envMap(map[string]string{})); err == nil {

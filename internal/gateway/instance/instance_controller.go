@@ -17,6 +17,7 @@ const (
 	instanceReconcileInterval      = 5 * time.Second
 	instanceLaunchCooldown         = 10 * time.Second
 	instanceListInterval           = 30 * time.Second
+	instanceDiscoveryGrace         = 2 * time.Minute
 	instanceRenewInterval          = 60 * time.Second
 	instanceBootstrapTTL           = 15 * time.Minute
 	instanceLiveTTL                = 10 * time.Minute
@@ -334,7 +335,7 @@ func (c *InstanceController) HibernateInstance(info worker.Detail) bool {
 	if err := c.provisioner.Renew(renewCtx, []string{info.Instance}, expiresAt); err != nil {
 		log.Printf("warm instance %s expiry update failed: %v", info.Instance, err)
 	}
-	log.Printf("instance %s hibernated for warm pool", info.Instance)
+	log.Printf("instance %s stopped for warm pool", info.Instance)
 	return true
 }
 
@@ -561,10 +562,12 @@ func (c *InstanceController) list(now time.Time) {
 		return
 	}
 	c.lastList = now
+	seen := make(map[string]struct{}, len(instances))
 	for _, instance := range instances {
 		if instance.ID == "" {
 			continue
 		}
+		seen[instance.ID] = struct{}{}
 		state := stateFromInstance(instance.State)
 		if record := c.owned[instance.ID]; record != nil {
 			if record.state != instanceStateStarting {
@@ -592,6 +595,29 @@ func (c *InstanceController) list(now time.Time) {
 			record.hibernatedAt = now
 		}
 		c.owned[instance.ID] = record
+	}
+
+	// Instances can disappear without the gateway terminating them: a failed
+	// boot never registers, a Spot request is reclaimed, or the deadline
+	// sweeper stops an expired instance. Keep a short grace period for
+	// RunInstances eventual consistency, then drop the stale record so it stops
+	// counting as capacity and the controller can replace it.
+	pruned := 0
+	for id, record := range c.owned {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		if _, terminating := c.terminating[id]; terminating {
+			continue
+		}
+		if now.Sub(record.createdAt) < instanceDiscoveryGrace {
+			continue
+		}
+		delete(c.owned, id)
+		pruned++
+	}
+	if pruned > 0 {
+		log.Printf("instance list pruned %d missing instance(s)", pruned)
 	}
 }
 

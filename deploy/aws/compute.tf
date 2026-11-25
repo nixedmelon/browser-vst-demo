@@ -19,10 +19,11 @@ locals {
 }
 
 resource "aws_launch_template" "worker" {
-  name_prefix   = "${var.name}-worker-"
-  image_id      = local.worker_ami_id
-  instance_type = var.worker_instance_type
-  key_name      = var.key_name != "" ? var.key_name : null
+  name_prefix            = "${var.name}-worker-"
+  update_default_version = true
+  image_id               = local.worker_ami_id
+  instance_type          = var.worker_instance_type
+  key_name               = var.key_name != "" ? var.key_name : null
 
   iam_instance_profile {
     name = aws_iam_instance_profile.worker.name
@@ -34,10 +35,6 @@ resource "aws_launch_template" "worker" {
     http_endpoint               = "enabled"
     http_tokens                 = "required"
     http_put_response_hop_limit = 1
-  }
-
-  hibernation_options {
-    configured = true
   }
 
   block_device_mappings {
@@ -55,7 +52,6 @@ resource "aws_launch_template" "worker" {
   user_data = base64encode(templatefile("${path.module}/user_data.sh.tftpl", {
     aws_region             = var.aws_region
     efs_id                 = aws_efs_file_system.plugins.id
-    access_point_id        = aws_efs_access_point.worker.id
     gateway_url            = var.gateway_url
     worker_token_parameter = var.worker_token_parameter
     catalog_version        = var.catalog_version

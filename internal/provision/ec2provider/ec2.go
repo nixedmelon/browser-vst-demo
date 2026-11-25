@@ -138,13 +138,10 @@ func (p *Provisioner) Launch(ctx context.Context, request provision.LaunchReques
 			MarketType: types.MarketTypeSpot,
 			SpotOptions: &types.SpotMarketOptions{
 				SpotInstanceType:             types.SpotInstanceTypePersistent,
-				InstanceInterruptionBehavior: types.InstanceInterruptionBehaviorHibernate,
+				InstanceInterruptionBehavior: types.InstanceInterruptionBehaviorStop,
 			},
 		},
-		HibernationOptions: &types.HibernationOptionsRequest{
-			Configured: aws.Bool(true),
-		},
-		InstanceInitiatedShutdownBehavior: types.ShutdownBehaviorTerminate,
+		InstanceInitiatedShutdownBehavior: types.ShutdownBehaviorStop,
 		TagSpecifications: []types.TagSpecification{
 			{
 				ResourceType: types.ResourceTypeInstance,
@@ -203,15 +200,18 @@ func (p *Provisioner) Start(ctx context.Context, instanceIDs []string) error {
 	return nil
 }
 
+// Hibernate stops a warm worker without hibernating it. A hibernated guest
+// resumes with its old NFS client state, and the EFS mount is no longer usable;
+// a plain stop boots the OS again so the mount unit remounts EFS, while the EBS
+// volume preserves the Podman image cache.
 func (p *Provisioner) Hibernate(ctx context.Context, instanceIDs []string) error {
 	for start := 0; start < len(instanceIDs); start += maxResourcesPerTagRequest {
 		end := min(start+maxResourcesPerTagRequest, len(instanceIDs))
 		_, err := p.client.StopInstances(ctx, &ec2.StopInstancesInput{
 			InstanceIds: append([]string(nil), instanceIDs[start:end]...),
-			Hibernate:   aws.Bool(true),
 		})
 		if err != nil {
-			return fmt.Errorf("hibernate instances: %w", err)
+			return fmt.Errorf("stop warm instances: %w", err)
 		}
 	}
 	return nil

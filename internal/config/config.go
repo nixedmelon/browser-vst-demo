@@ -56,7 +56,6 @@ type Worker struct {
 type Engine struct {
 	ID          string
 	Socket      string
-	HostImage   string
 	CatalogFile string
 }
 
@@ -207,14 +206,12 @@ func LoadEngine(args []string, getenv func(string) string) (Engine, error) {
 	cfg := Engine{
 		ID:          envValue(getenv, "VST_ENGINE_ID"),
 		Socket:      envValue(getenv, "VST_ENGINE_SOCK"),
-		HostImage:   envDefault(getenv, "VST_DEMO_HOST_IMAGE", "localhost/vst-demo-host:dev"),
 		CatalogFile: envValue(getenv, "VST_CATALOG_FILE"),
 	}
 
 	fs := flag.NewFlagSet("engine", flag.ContinueOnError)
 	fs.StringVar(&cfg.ID, "id", cfg.ID, "session id")
 	fs.StringVar(&cfg.Socket, "sock", cfg.Socket, "engine unix socket")
-	fs.StringVar(&cfg.HostImage, "host-image", cfg.HostImage, "host image mounted into plugin containers")
 	fs.StringVar(&cfg.CatalogFile, "catalog-file", cfg.CatalogFile, "catalog manifest path")
 	if err := fs.Parse(args); err != nil {
 		return Engine{}, err

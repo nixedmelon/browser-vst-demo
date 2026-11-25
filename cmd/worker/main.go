@@ -29,7 +29,7 @@ const (
 	workerReadTimeout         = 45 * time.Second
 	snapshotTimeout           = 60 * time.Second
 	restoreTimeout            = 3 * time.Minute
-	hibernationReconnectDelay = 10 * time.Second
+	hibernationReconnectDelay = 2 * time.Second
 )
 
 type worker struct {

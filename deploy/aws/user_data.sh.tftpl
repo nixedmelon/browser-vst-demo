@@ -6,7 +6,34 @@ IMDS_TOKEN=$(curl -fsS -X PUT "http://169.254.169.254/latest/api/token" -H "X-aw
 INSTANCE_ID=$(curl -fsS -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
 AZ=$(curl -fsS -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" http://169.254.169.254/latest/meta-data/placement/availability-zone)
 
-mkdir -p /mnt/vst-plugins
+# Wine plugin containers run with --init; Podman needs catatonit at its
+# built-in path. The AMI built before this fix does not include it.
+if ! command -v catatonit >/dev/null 2>&1; then
+  apt-get install -y -qq --no-install-recommends catatonit || {
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends catatonit
+  }
+fi
+install -d /usr/libexec/podman
+ln -sf /usr/bin/catatonit /usr/libexec/podman/catatonit
+
+# Rootless Podman needs the cpu controller for the catalog's CPU limits. The
+# user manager exposes only memory and pids, so delegate the worker service's
+# cgroup and let Podman manage it directly with cgroupfs.
+install -d /etc/systemd/system/vst-worker.service.d
+cat >/etc/systemd/system/vst-worker.service.d/delegate.conf <<'CONF'
+[Service]
+Delegate=yes
+CONF
+install -d -o vst -g vst /home/vst/.config/containers
+cat >/home/vst/.config/containers/containers.conf <<'CONF'
+[engine]
+cgroup_manager = "cgroupfs"
+CONF
+chown vst:vst /home/vst/.config/containers/containers.conf
+systemctl daemon-reload
+
+mkdir -p /mnt/vst/plugins
 cat >/etc/systemd/system/mnt-vst-plugins.mount <<MOUNT
 [Unit]
 Description=VST plugin artifacts
@@ -14,10 +41,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Mount]
-What=${efs_id}:/
-Where=/mnt/vst-plugins
-Type=efs
-Options=tls,accesspoint=${access_point_id},ro,_netdev
+What=${efs_id}.efs.${aws_region}.amazonaws.com:/
+Where=/mnt/vst/plugins
+Type=nfs4
+Options=nfsvers=4.1,ro,_netdev
 
 [Install]
 WantedBy=multi-user.target
@@ -31,10 +58,10 @@ for attempt in $(seq 1 30); do
   sleep 2
 done
 for attempt in $(seq 1 30); do
-  [ -f /mnt/vst-plugins/catalog.json ] && break
+  [ -f /mnt/vst/plugins/catalog.json ] && break
   sleep 2
 done
-if [ ! -f /mnt/vst-plugins/catalog.json ]; then
+if [ ! -f /mnt/vst/plugins/catalog.json ]; then
   logger -t vst-bootstrap "catalog.json is missing from EFS"
   exit 1
 fi
@@ -49,9 +76,10 @@ VST_WORKER_ZONE=$AZ
 VST_WORKER_VERSION=${worker_version}
 VST_WORKER_CATALOG=${catalog_version}
 VST_WORKER_TOKEN=$WORKER_TOKEN
-VST_CATALOG_FILE=/mnt/vst-plugins/catalog.json
+VST_CATALOG_FILE=/mnt/vst/plugins/catalog.json
 ENV
 chmod 0600 /etc/vst-worker.env
 
 systemctl daemon-reload
-systemctl enable --now vst-worker.service
+systemctl enable vst-worker.service
+systemctl restart vst-worker.service

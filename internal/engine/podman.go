@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func startNodeContainer(name, session, nodeDir string, plugin Plugin, hostImage string) error {
+func startNodeContainer(name, session, nodeDir string, plugin Plugin) error {
 	if plugin.Artifact != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
@@ -42,7 +42,6 @@ func startNodeContainer(name, session, nodeDir string, plugin Plugin, hostImage 
 		"--tmpfs", "/root:rw,size=512m",
 		"--tmpfs", "/run:rw,size=16m",
 		"--tmpfs", "/var/lib/xkb:rw,size=16m",
-		"--mount", "type=image,source=" + hostImage + ",destination=/opt/host",
 		"-e", "HOME=/home/vst",
 		"-e", "DISPLAY=:99",
 		"-v", nodeDir + ":/run/vst:rw",
@@ -54,7 +53,11 @@ func startNodeContainer(name, session, nodeDir string, plugin Plugin, hostImage 
 		"--label", "vst-demo.session=" + session,
 	}
 	if plugin.Runtime == "wine" {
-		arguments = append(arguments, "--init")
+		// fuse-overlayfs inside the container overlays the baked Wine prefix
+		// template onto a writable upper instead of copying it per node.
+		// Mounting the fuse filesystem needs CAP_SYS_ADMIN in the container's
+		// own user namespace; the capability is dropped everywhere else.
+		arguments = append(arguments, "--init", "--device", "/dev/fuse", "--cap-add=CAP_SYS_ADMIN")
 	}
 	arguments = append(arguments,
 		plugin.Image,

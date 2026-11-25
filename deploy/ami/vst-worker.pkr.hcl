@@ -28,6 +28,18 @@ variable "instance_type" {
   default = "c5.2xlarge"
 }
 
+variable "efs_id" {
+  type        = string
+  default     = ""
+  description = "Optional EFS file system whose plugin images are preloaded into the AMI"
+}
+
+variable "worker_security_group_id" {
+  type        = string
+  default     = ""
+  description = "Worker security group allowed to mount EFS during the build"
+}
+
 data "amazon-ami" "ubuntu" {
   filters = {
     // Ubuntu 22.04.2 LTS is on EC2's supported hibernation AMI list.
@@ -48,6 +60,16 @@ source "amazon-ebs" "worker" {
   subnet_id     = var.subnet_id
   source_ami    = var.source_ami != "" ? var.source_ami : data.amazon-ami.ubuntu.id
 
+  # Plugin collections need the larger root volume to live in the image.
+  security_group_ids = var.worker_security_group_id != "" ? [var.worker_security_group_id] : []
+
+  launch_block_device_mappings {
+    device_name           = "/dev/sda1"
+    volume_size           = 50
+    volume_type           = "gp3"
+    delete_on_termination = true
+  }
+
   tags = {
     Name = "vst-browser-demo-worker"
   }
@@ -59,6 +81,8 @@ build {
   provisioner "shell" {
     inline = [
       "mkdir -p /tmp/vst-install/runtime",
+      "echo EFS_ID=${var.efs_id} > /tmp/vst-install/build.env",
+      "echo AWS_REGION=${var.aws_region} >> /tmp/vst-install/build.env",
     ]
   }
 
@@ -83,16 +107,6 @@ build {
   }
 
   provisioner "file" {
-    source      = "deploy/artifacts/host-image.tar"
-    destination = "/tmp/vst-install/host-image.tar"
-  }
-
-  provisioner "file" {
-    source      = "deploy/artifacts/runtime"
-    destination = "/tmp/vst-install/runtime"
-  }
-
-  provisioner "file" {
     source      = "deploy/ami/provision.sh"
     destination = "/tmp/vst-install/provision.sh"
   }
@@ -100,5 +114,6 @@ build {
   provisioner "shell" {
     execute_command = "chmod +x {{ .Path }}; sudo {{ .Path }}"
     script          = "deploy/ami/provision.sh"
+    timeout         = "30m"
   }
 }

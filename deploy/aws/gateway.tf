@@ -100,6 +100,20 @@ resource "aws_s3_object" "caddy_binary" {
   content_type = "application/octet-stream"
 }
 
+data "archive_file" "web_bundle" {
+  type        = "tar.gz"
+  source_dir  = "${path.module}/${var.web_bundle_dir}"
+  output_path = "${path.module}/.web-build.tar.gz"
+}
+
+resource "aws_s3_object" "web_bundle" {
+  bucket       = aws_s3_bucket.gateway_artifacts.id
+  key          = "web-build.tar.gz"
+  source       = data.archive_file.web_bundle.output_path
+  etag         = data.archive_file.web_bundle.output_md5
+  content_type = "application/gzip"
+}
+
 resource "aws_eip" "gateway" {
   domain = "vpc"
 
@@ -142,6 +156,8 @@ resource "aws_instance" "gateway" {
     caddy_email_line               = local.caddy_email_line
     gateway_sha256                 = filemd5(var.gateway_binary_path)
     caddy_sha256                   = filemd5(var.caddy_binary_path)
+    web_bundle_sha256              = data.archive_file.web_bundle.output_base64sha256
+    web_bundle_key                 = aws_s3_object.web_bundle.key
   }))
 
   tags = {
@@ -157,6 +173,7 @@ resource "aws_instance" "gateway" {
     aws_iam_role_policy_attachment.gateway_ssm,
     aws_s3_object.gateway_binary,
     aws_s3_object.caddy_binary,
+    aws_s3_object.web_bundle,
   ]
 }
 

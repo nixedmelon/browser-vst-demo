@@ -14,6 +14,7 @@ import (
 
 type fakeSweeperClient struct {
 	pages      []*ec2.DescribeInstancesOutput
+	cancelled  []*ec2.CancelSpotInstanceRequestsInput
 	terminated []*ec2.TerminateInstancesInput
 }
 
@@ -21,6 +22,11 @@ func (f *fakeSweeperClient) DescribeInstances(_ context.Context, _ *ec2.Describe
 	page := f.pages[0]
 	f.pages = f.pages[1:]
 	return page, nil
+}
+
+func (f *fakeSweeperClient) CancelSpotInstanceRequests(_ context.Context, input *ec2.CancelSpotInstanceRequestsInput, _ ...func(*ec2.Options)) (*ec2.CancelSpotInstanceRequestsOutput, error) {
+	f.cancelled = append(f.cancelled, input)
+	return &ec2.CancelSpotInstanceRequestsOutput{}, nil
 }
 
 func (f *fakeSweeperClient) TerminateInstances(_ context.Context, input *ec2.TerminateInstancesInput, _ ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error) {
@@ -33,14 +39,16 @@ func TestSweepTerminatesExpiredInstancesOnly(t *testing.T) {
 	client := &fakeSweeperClient{pages: []*ec2.DescribeInstancesOutput{{
 		Reservations: []types.Reservation{{Instances: []types.Instance{
 			{
-				InstanceId: aws.String("i-expired"),
+				InstanceId:            aws.String("i-expired"),
+				SpotInstanceRequestId: aws.String("sir-expired"),
 				Tags: []types.Tag{{
 					Key:   aws.String(provision.TagExpiresAt),
 					Value: aws.String(now.Add(-2 * time.Minute).UTC().Format(time.RFC3339)),
 				}},
 			},
 			{
-				InstanceId: aws.String("i-fresh"),
+				InstanceId:            aws.String("i-fresh"),
+				SpotInstanceRequestId: aws.String("sir-fresh"),
 				Tags: []types.Tag{{
 					Key:   aws.String(provision.TagExpiresAt),
 					Value: aws.String(now.Add(time.Minute).UTC().Format(time.RFC3339)),
@@ -76,6 +84,10 @@ func TestSweepTerminatesExpiredInstancesOnly(t *testing.T) {
 	if len(client.terminated) != 1 || len(client.terminated[0].InstanceIds) != 1 ||
 		client.terminated[0].InstanceIds[0] != "i-expired" {
 		t.Fatalf("terminate calls = %+v", client.terminated)
+	}
+	if len(client.cancelled) != 1 || len(client.cancelled[0].SpotInstanceRequestIds) != 1 ||
+		client.cancelled[0].SpotInstanceRequestIds[0] != "sir-expired" {
+		t.Fatalf("cancel calls = %+v", client.cancelled)
 	}
 }
 

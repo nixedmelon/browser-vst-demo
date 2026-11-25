@@ -119,13 +119,10 @@ func TestLaunchUsesPersistentSpotAndLifecycleTags(t *testing.T) {
 	}
 	spot := input.InstanceMarketOptions.SpotOptions
 	if spot == nil || spot.SpotInstanceType != types.SpotInstanceTypePersistent ||
-		spot.InstanceInterruptionBehavior != types.InstanceInterruptionBehaviorHibernate {
+		spot.InstanceInterruptionBehavior != types.InstanceInterruptionBehaviorStop {
 		t.Fatalf("spot options = %+v", spot)
 	}
-	if input.HibernationOptions == nil || !aws.ToBool(input.HibernationOptions.Configured) {
-		t.Fatalf("hibernation options = %+v", input.HibernationOptions)
-	}
-	if input.InstanceInitiatedShutdownBehavior != types.ShutdownBehaviorTerminate {
+	if input.InstanceInitiatedShutdownBehavior != types.ShutdownBehaviorStop {
 		t.Fatalf("shutdown behavior = %q", input.InstanceInitiatedShutdownBehavior)
 	}
 	if input.LaunchTemplate == nil || aws.ToString(input.LaunchTemplate.LaunchTemplateId) != "lt-123" {
@@ -272,7 +269,7 @@ func TestStartAndHibernate(t *testing.T) {
 	}
 	if len(client.stop) != 1 || len(client.stop[0].InstanceIds) != 1 ||
 		client.stop[0].InstanceIds[0] != "i-1" ||
-		!aws.ToBool(client.stop[0].Hibernate) {
+		aws.ToBool(client.stop[0].Hibernate) {
 		t.Fatalf("stop = %+v", client.stop)
 	}
 }

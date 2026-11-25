@@ -1,6 +1,7 @@
 #!/bin/bash
 # gateway-sha256: ${gateway_sha256}
 # caddy-sha256: ${caddy_sha256}
+# web-bundle-sha256: ${web_bundle_sha256}
 set -euo pipefail
 exec > >(tee /var/log/vst-gateway-bootstrap.log | logger -t vst-gateway-bootstrap) 2>&1
 
@@ -11,6 +12,11 @@ apt-get install -y --no-install-recommends ca-certificates curl awscli
 aws s3 cp --region "${aws_region}" "s3://${artifact_bucket}/gateway" /usr/local/bin/gateway
 aws s3 cp --region "${aws_region}" "s3://${artifact_bucket}/caddy" /usr/local/bin/caddy
 chmod 0755 /usr/local/bin/gateway /usr/local/bin/caddy
+
+aws s3 cp --region "${aws_region}" "s3://${artifact_bucket}/${web_bundle_key}" /tmp/web-build.tar.gz
+install -d /var/www/vst
+tar -xzf /tmp/web-build.tar.gz -C /var/www/vst
+rm -f /tmp/web-build.tar.gz
 
 # SSM Session Manager gives shell access without opening an inbound port.
 if ! command -v amazon-ssm-agent >/dev/null 2>&1 && ! snap list amazon-ssm-agent >/dev/null 2>&1; then
@@ -39,6 +45,8 @@ VST_TRUSTED_PROXIES=127.0.0.1/32
 VST_PROVISIONER=aws
 VST_AWS_REGION=${aws_region}
 VST_AWS_CONFIG_PARAMETER=${runtime_parameter}
+VST_WARM_POOL_SIZE=1
+VST_SESSION_CREATE_INTERVAL=0
 ENV
 chmod 0600 /etc/vst-gateway.env
 
@@ -57,8 +65,15 @@ ${gateway_domain} {
 	tls {
 		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
 	}
-	reverse_proxy 127.0.0.1:8080 {
-		flush_interval -1
+	handle /api/* {
+		reverse_proxy 127.0.0.1:8080 {
+			flush_interval -1
+		}
+	}
+	handle {
+		root * /var/www/vst
+		try_files {path} /index.html
+		file_server
 	}
 }
 CADDY

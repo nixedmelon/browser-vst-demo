@@ -9,6 +9,9 @@ StartLimitIntervalSec=0
 Type=simple
 User=vst
 Group=vst
+Delegate=yes
+Environment=HOME=/home/vst
+Environment=XDG_RUNTIME_DIR=/run/user/1500
 WorkingDirectory=/var/lib/vst-worker
 EnvironmentFile=/etc/vst-worker.env
 ExecStart=/usr/local/bin/worker \

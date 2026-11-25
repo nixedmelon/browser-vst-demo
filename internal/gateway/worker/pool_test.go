@@ -423,6 +423,72 @@ func TestAcquireRequestsInstancesFromController(t *testing.T) {
 	}
 }
 
+func TestAcquireCountsBusyWorkersInDemand(t *testing.T) {
+	controller := &fakeController{createSignal: make(chan int, 4)}
+	pool, _ := newPoolWithWorker(t, controller)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	workerID, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if _, _, err := pool.Take(workerID, ctx); err != nil {
+		t.Fatalf("take: %v", err)
+	}
+
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer waitCancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := pool.Acquire(waitCtx)
+		done <- err
+	}()
+
+	select {
+	case demand := <-controller.createSignal:
+		if demand != 2 {
+			t.Fatalf("demand = %d, want 2 (one pending request plus one busy worker)", demand)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("controller was not asked to create an instance")
+	}
+	if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("acquire error = %v, want %v", err, context.DeadlineExceeded)
+	}
+}
+
+func TestAcquireIgnoresDeadConnectionsInDemand(t *testing.T) {
+	controller := &fakeController{createSignal: make(chan int, 4)}
+	pool := NewPool(controller, PoolOptions{})
+	t.Cleanup(pool.Close)
+
+	dead := &Connection{id: "dead"}
+	dead.dead = true
+	pool.mu.Lock()
+	pool.connections["dead"] = dead
+	pool.mu.Unlock()
+	defer func() {
+		pool.mu.Lock()
+		delete(pool.connections, "dead")
+		pool.mu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := pool.Acquire(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("acquire error = %v, want %v", err, context.DeadlineExceeded)
+	}
+	select {
+	case demand := <-controller.createSignal:
+		if demand != 1 {
+			t.Fatalf("demand = %d, want 1 (the dead connection must not count)", demand)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("controller was not asked to create an instance")
+	}
+}
+
 func TestFailedStartRemovesWorker(t *testing.T) {
 	pool, worker := newPoolWithWorker(t, nil)
 	worker.failStart.Store(true)

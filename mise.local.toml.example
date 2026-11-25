@@ -1,0 +1,55 @@
+# Copy this file to mise.local.toml (gitignored) and fill in the values.
+#
+# OpenTofu reads TF_VAR_<name> for the variables in deploy/aws/variables.tf.
+# Run these from the repository root. Use `mise run deploy-plan` /
+# `mise run deploy-apply`, or `mise exec -- tofu -chdir=deploy/aws ...`, so
+# mise exports these values to OpenTofu.
+#
+# The worker token and Cloudflare API token are not environment variables:
+# they live in SSM and are referenced by parameter name below.
+
+[env]
+# AWS credentials. Prefer an AWS profile or set the two static keys.
+# Environment credentials take precedence if both are present.
+AWS_PROFILE = "default"
+# AWS_ACCESS_KEY_ID = "..."
+# AWS_SECRET_ACCESS_KEY = "..."
+
+# Required by deploy/aws.
+# gateway_domain must match the host in gateway_url.
+TF_VAR_gateway_domain = "vst.example.com"
+TF_VAR_gateway_url = "wss://vst.example.com/api/workers/tunnel"
+TF_VAR_worker_token_parameter = "/vst-browser-demo/worker-token"
+
+# The newest available vst-browser-demo-worker-* AMI is selected automatically.
+# Set this only to pin a specific worker AMI.
+# TF_VAR_ami_id = "ami-..."
+
+# Recommended.
+TF_VAR_aws_region = "us-east-1"
+TF_VAR_gateway_acme_email = "you@example.com"
+TF_VAR_gateway_allowed_origins = "https://app.example.com"
+
+# Optional network overrides; the defaults are shown.
+# TF_VAR_create_network = true
+# TF_VAR_vpc_cidr = "10.42.0.0/16"
+# TF_VAR_public_subnet_cidrs = '["10.42.1.0/24", "10.42.2.0/24"]'
+
+# Existing network only (create_network=false). Provide private worker subnets
+# with NAT egress plus a public gateway subnet. subnet_ids is a TOML literal
+# string containing an HCL/JSON list; single quotes preserve the inner quotes.
+# TF_VAR_subnet_ids = '["subnet-a", "subnet-b"]'
+# TF_VAR_gateway_subnet_id = "subnet-public"
+
+# Optional overrides; the defaults are shown.
+# TF_VAR_cloudflare_api_token_parameter = "/vst-browser-demo/cloudflare-api-token"
+# TF_VAR_name = "vst-browser-demo"
+# TF_VAR_worker_instance_type = "c5.2xlarge"
+# TF_VAR_worker_version = "dev"
+# TF_VAR_catalog_version = "dev"
+# TF_VAR_key_name = ""
+# TF_VAR_gateway_instance_type = "t4g.nano"
+# TF_VAR_gateway_ami_id = ""
+# TF_VAR_gateway_root_volume_size = 8
+# TF_VAR_gateway_binary_path = "../../bin/gateway-linux-arm64"
+# TF_VAR_caddy_binary_path = "../../bin/caddy-linux-arm64"

@@ -180,7 +180,7 @@ func (pool *Pool) reapIdle() int {
 
 			if hibernator, ok := pool.instanceController.(Hibernator); ok {
 				if hibernator.HibernateInstance(info) {
-					log.Printf("hibernating idle worker %s after %s", candidate.id, now.Sub(candidate.idleSince))
+					log.Printf("stopping idle worker %s for warm pool after %s", candidate.id, now.Sub(candidate.idleSince))
 					_ = candidate.worker.sendJSON(workerMessage{Op: tunnel.OpHibernate, Worker: candidate.id})
 					candidate.worker.close()
 					return
@@ -255,18 +255,25 @@ func (pool *Pool) Acquire(ctx context.Context) (string, error) {
 
 		selectedID := ""
 		found := false
+		busy := 0
 		for id, connection := range pool.connections {
-			if _, reserved := pool.workerAcquire[id]; reserved {
+			connection.mu.Lock()
+			dead := connection.dead
+			available := !dead && connection.state == workerReady
+			connection.mu.Unlock()
+			if dead {
 				continue
 			}
-			connection.mu.Lock()
-			available := !connection.dead && connection.state == workerReady
-			connection.mu.Unlock()
+			if _, reserved := pool.workerAcquire[id]; reserved {
+				busy++
+				continue
+			}
 			if available {
 				selectedID = id
 				found = true
 				break
 			}
+			busy++
 		}
 
 		if found {
@@ -290,7 +297,14 @@ func (pool *Pool) Acquire(ctx context.Context) (string, error) {
 			return selectedID, nil
 		}
 
-		demand := pool.requestCount
+		// Every live connected worker is committed here (leased, reserved, or
+		// not ready), but the instance controller subtracts all running workers
+		// from the requested count. Include the busy workers in the demand so
+		// a second concurrent session still provisions a new instance. Dead
+		// connections are excluded: their instances are still counted as
+		// running until the next list/prune, and counting them again would
+		// launch a duplicate.
+		demand := pool.requestCount + busy
 		controller := pool.instanceController
 		pool.mu.Unlock()
 

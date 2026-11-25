@@ -117,6 +117,12 @@ variable "caddy_binary_path" {
   description = "Local linux/arm64 Caddy binary with the Cloudflare DNS module; run mise run build-caddy-host first"
 }
 
+variable "web_bundle_dir" {
+  type        = string
+  default     = "../../web/build"
+  description = "Local SvelteKit static build directory served by the gateway Caddy"
+}
+
 variable "gateway_allowed_origins" {
   type        = string
   default     = "*"

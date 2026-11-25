@@ -158,10 +158,9 @@ type clientMessage struct {
 }
 
 type Engine struct {
-	ID        string
-	WorkDir   string
-	Catalog   []Plugin
-	HostImage string
+	ID      string
+	WorkDir string
+	Catalog []Plugin
 
 	graph        atomic.Pointer[Graph]
 	graphMu      sync.Mutex
@@ -211,7 +210,6 @@ func Run(cfg config.Engine) error {
 	engine := &Engine{
 		ID:           cfg.ID,
 		WorkDir:      workDir,
-		HostImage:    cfg.HostImage,
 		events:       make(map[string][]*hostpb.AudioEvent),
 		out:          make(chan proto.Frame, 1024),
 		conn:         connection,
@@ -868,7 +866,7 @@ func (e *Engine) startNode(node *Node) {
 		return
 	}
 	name := containerName(e.ID, node.ID)
-	if err := startNodeContainer(name, e.ID, dir, node.plugin, e.HostImage); err != nil {
+	if err := startNodeContainer(name, e.ID, dir, node.plugin); err != nil {
 		e.failNode(node, err)
 		return
 	}

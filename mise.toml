@@ -3,38 +3,28 @@ go = "latest"
 node = "22"
 pnpm = "latest"
 opentofu = "1.13.2"
-cloudflared = "2026.10.5"
 
 [tasks.host]
-description = "Build the host binary image mounted into plugin containers"
+description = "Build the host image baked into plugin images"
 run = "podman build -f images/host.Dockerfile -t localhost/vst-demo-host:dev ."
 
 [tasks.image]
-description = "Build the host, base, Wine runtime, and plugin images"
+description = "Build the host, base, runtimes, and shared developer plugin images"
 run = """
 set -e
 podman build -f images/host.Dockerfile -t localhost/vst-demo-host:dev .
 podman build -f images/plugin-host.Dockerfile -t localhost/vst-demo-base:dev .
 podman build -f images/wine-runtime.Dockerfile -t localhost/vst-demo-wine:dev .
-podman build -f images/valhalla-runtime.Dockerfile -t localhost/vst-demo-valhalla:dev .
+podman build -f images/plugins/fullbucket/Dockerfile -t localhost/vst-demo-fullbucket:dev .
+podman build -f images/plugins/uhe/Dockerfile -t localhost/vst-demo-uhe:dev .
+podman build -f images/valhalla-runtime.Dockerfile -t localhost/vst-demo-valhalla-runtime:dev .
+podman build -f images/plugins/valhalla/Dockerfile -t localhost/vst-demo-valhalla:dev .
 podman build -f images/monomodule-runtime.Dockerfile -t localhost/vst-demo-monomodule:dev .
-podman build -f images/plugins/surge-xt/Dockerfile -t localhost/vst-demo-surge-xt:dev .
-podman build -f images/plugins/surge-xt-effects/Dockerfile -t localhost/vst-demo-surge-xt-effects:dev .
+podman build -f images/plugins/surge/Dockerfile -t localhost/vst-demo-surge:dev .
 podman build -f images/plugins/synth1/Dockerfile -t localhost/vst-demo-synth1:dev .
+podman build -f images/plugins/tal-noisemaker/Dockerfile -t localhost/vst-demo-tal-noisemaker:dev .
 podman build -f images/plugins/vital/Dockerfile -t localhost/vst-demo-vital:dev .
-podman build -f images/plugins/monomodule-one/Dockerfile -t localhost/vst-demo-monomodule-one:dev .
-podman build -f images/plugins/monomodule-fx/Dockerfile -t localhost/vst-demo-monomodule-fx:dev .
 podman build -f images/plugins/serum-2/Dockerfile -t localhost/vst-demo-serum-2:dev .
-podman build -f images/plugins/valhalla-futureverb/Dockerfile -t localhost/vst-demo-valhalla-futureverb:dev .
-podman build -f images/plugins/valhalla-vintageverb/Dockerfile -t localhost/vst-demo-valhalla-vintageverb:dev .
-podman build -f images/plugins/valhalla-room/Dockerfile -t localhost/vst-demo-valhalla-room:dev .
-podman build -f images/plugins/valhalla-delay/Dockerfile -t localhost/vst-demo-valhalla-delay:dev .
-podman build -f images/plugins/valhalla-shimmer/Dockerfile -t localhost/vst-demo-valhalla-shimmer:dev .
-podman build -f images/plugins/valhalla-plate/Dockerfile -t localhost/vst-demo-valhalla-plate:dev .
-podman build -f images/plugins/valhalla-ubermod/Dockerfile -t localhost/vst-demo-valhalla-ubermod:dev .
-podman build -f images/plugins/valhalla-freqecho/Dockerfile -t localhost/vst-demo-valhalla-freqecho:dev .
-podman build -f images/plugins/valhalla-spacemod/Dockerfile -t localhost/vst-demo-valhalla-spacemod:dev .
-podman build -f images/plugins/valhalla-supermassive/Dockerfile -t localhost/vst-demo-valhalla-supermassive:dev .
 """
 
 [tasks.proto]
@@ -64,10 +54,47 @@ run = "go build -o bin/gateway ./cmd/gateway && go build -o bin/engine ./cmd/eng
 description = "Build the AWS deadline sweeper Lambda bootstrap for linux/amd64"
 run = 'mkdir -p deploy/aws/.lambda-sweeper && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o deploy/aws/.lambda-sweeper/bootstrap ./cmd/deadline-sweeper'
 
+[tasks.build-gateway-host]
+description = "Build the gateway for the AWS linux/arm64 gateway host"
+run = 'mkdir -p bin && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/gateway-linux-arm64 ./cmd/gateway'
+
+[tasks.build-caddy-host]
+description = "Build Caddy with the Cloudflare DNS module for linux/arm64"
+run = '''
+set -e
+mkdir -p bin .bin
+GOBIN="$PWD/.bin" go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
+PATH="$PWD/.bin:$PATH" CADDY_VERSION="${CADDY_VERSION:-v2.11.9}" sh -c 'GOOS=linux GOARCH=arm64 CGO_ENABLED=0 xcaddy build "$CADDY_VERSION" --with github.com/caddy-dns/cloudflare@v0.2.4 --output bin/caddy-linux-arm64'
+'''
+
+[tasks.plugin-shots]
+description = "Capture plugin editor screenshots for the plugin picker"
+run = "go run ./cmd/plugin-shots --force --dismiss --read-only"
+
+[tasks.deploy-init]
+description = "Initialize OpenTofu for the AWS deployment"
+run = "tofu -chdir=deploy/aws init"
+
+[tasks.deploy-prepare]
+description = "Build all artifacts required by the AWS Terraform plan"
+depends = ["build-sweeper", "build-gateway-host", "build-caddy-host"]
+
+[tasks.deploy-plan]
+description = "Plan the AWS deployment with TF_VARs from mise.local.toml"
+run = "tofu -chdir=deploy/aws plan"
+
+[tasks.deploy-apply]
+description = "Apply the AWS deployment with TF_VARs from mise.local.toml"
+run = "tofu -chdir=deploy/aws apply"
+
+[tasks.deploy-output]
+description = "Show the AWS deployment outputs"
+run = "tofu -chdir=deploy/aws output"
+
 [tasks.catalog]
 description = "Publish local plugin images as an EFS-compatible manifest and OCI archives"
 depends = ["build"]
-run = "./bin/catalog -out out/catalog"
+run = "./bin/catalog -out out/catalog -extra images/plugins/fullbucket/extra-catalog.json"
 
 [tasks.web-dev]
 description = "Run the Vite dev server on port 5175"

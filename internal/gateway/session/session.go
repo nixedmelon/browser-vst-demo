@@ -20,7 +20,7 @@ const (
 	sessionIdleTimeout         = 10 * time.Minute
 	detachGrace                = 60 * time.Second
 	maxSessionDuration         = 60 * time.Minute
-	workerWaitTimeout          = 20 * time.Second
+	workerWaitTimeout          = 45 * time.Second
 	snapshotTimeout            = 30 * time.Second
 	restoreTimeout             = 3*time.Minute + 30*time.Second
 	sessionMaintenanceInterval = 10 * time.Second
