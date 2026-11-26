@@ -222,6 +222,10 @@ bool gui_set_bounds(gui_state_t *state, uint32_t width, uint32_t height) {
     if (!rgb) return false;
 
     XResizeWindow(display, state->window, width, height);
+    // CLAP request_resize and VST3 resizeView arrive after the child window is
+    // mapped; pump_events only sizes it on Create/Reparent, so follow the
+    // parent here or the plugin keeps rendering at its initial size.
+    if (state->xembed_child) XResizeWindow(display, state->xembed_child, width, height);
     XSync(display, False);
 
     free(state->rgb);
