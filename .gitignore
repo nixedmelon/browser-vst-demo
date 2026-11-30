@@ -17,13 +17,12 @@
 /images/plugins/**/*.iso
 
 /deploy/aws/.terraform/
+/deploy/aws/terraform.tfstate
+/deploy/aws/terraform.tfstate.backup
 /deploy/artifacts/*.tar
 /deploy/artifacts/runtime/*.tar
 
-/deploy/spot-test/.terraform/
-/deploy/spot-test/terraform.tfstate*
-/deploy/spot-test/run/
-/deploy/artifacts/spot-test/
 /mise.local.toml
 /deploy/aws/.lambda-sweeper/
 /deploy/aws/.lambda-sweeper.zip
+/deploy/aws/.web-build.tar.gz
