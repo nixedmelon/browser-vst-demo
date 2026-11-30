@@ -4,6 +4,8 @@
 
 	let { session, nodeId }: { session: Session; nodeId: string } = $props();
 
+	const nodeStatus = $derived(session.nodes.find((entry) => entry.id === nodeId)?.status);
+
 	const MIN_ZOOM = 1;
 	const MAX_ZOOM = 5;
 	const MOVE_INTERVAL_MS = 33;
@@ -325,12 +327,17 @@
 	}
 </script>
 
-<div bind:this={container} class="flex h-full min-h-0 w-full items-center justify-center overflow-hidden">
+<div bind:this={container} class="relative flex h-full min-h-0 w-full items-center justify-center overflow-hidden bg-canvas">
+	{#if nodeStatus === 'ready'}
+		<div class="pointer-events-none absolute inset-0 z-0 flex items-center justify-center" aria-hidden="true">
+			<span class="text-2xl text-muted">Painting...</span>
+		</div>
+	{/if}
 	<canvas
 		bind:this={canvas}
 		width="913"
 		height="569"
-		class="max-h-full max-w-full touch-none rounded border border-line bg-canvas"
+		class="relative z-10 max-h-full max-w-full touch-none rounded border border-line"
 		style:transform={`translate(${panX}px, ${panY}px) scale(${zoom})`}
 		tabindex="0"
 		oncontextmenu={(event) => event.preventDefault()}

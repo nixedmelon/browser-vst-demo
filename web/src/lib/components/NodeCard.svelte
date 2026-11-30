@@ -40,7 +40,7 @@
 
 	<div class="min-h-0 flex-1 relative">
 		{#if node.status !== "ready"}
-			<div class="absolute left-0 top-0 w-full h-full flex items-center justify-center flex-col gap-2">
+			<div class="absolute left-0 top-0 z-20 w-full h-full flex items-center justify-center flex-col gap-2">
 				<span class="text-2xl text-muted">{formattedNodeStatus}</span>
 				{#if node.error}
 					<div class="text-sm text-danger">{node.error}</div>

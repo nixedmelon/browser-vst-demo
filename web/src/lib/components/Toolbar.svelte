@@ -38,7 +38,7 @@
 		</button>
 
 		<div class="flex items-center gap-2">
-			<span class="text-xs text-muted">output</span>
+			<span class="text-xs text-muted">out</span>
 			<div class="h-1.5 w-24 overflow-hidden rounded-full bg-raised">
 				<div
 					class="h-full bg-accent transition-[width] duration-75"
