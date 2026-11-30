@@ -11,10 +11,7 @@
 /host/plugin-host
 *.wav
 .DS_Store
-/images/plugins/**/*.zip
-/images/plugins/**/*.dll
-/images/plugins/**/*.exe
-/images/plugins/**/*.iso
+/images/
 
 /deploy/aws/.terraform/
 /deploy/aws/terraform.tfstate
